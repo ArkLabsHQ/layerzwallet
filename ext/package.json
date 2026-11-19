@@ -21,7 +21,7 @@
     "prepare": "cd .. && husky ext/.husky"
   },
   "dependencies": {
-    "@arkade-os/sdk": "0.4.42",
+    "@arkade-os/sdk": "0.5.8",
     "@bitcoinerlab/secp256k1": "2.0.0",
     "@breeztech/breez-sdk-liquid": "0.12.4",
     "@buildonspark/spark-sdk": "0.16.0",
