@@ -21,7 +21,6 @@
     "prepare": "cd .. && husky ext/.husky"
   },
   "dependencies": {
-    "@arkade-os/boltz-swap": "0.3.47",
     "@arkade-os/sdk": "0.4.42",
     "@bitcoinerlab/secp256k1": "2.0.0",
     "@breeztech/breez-sdk-liquid": "0.12.4",
