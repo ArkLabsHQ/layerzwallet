@@ -20,7 +20,7 @@ import { InterfaceAccountBasedWallet } from './interface-account-based-wallet';
 import { InterfaceCanHaveTokens } from './interface-can-have-tokens';
 import { LayerzAssetSwapRepository, LayerzContractRepository, LayerzWalletRepository, NamespacedStorage } from './ark-repositories';
 import { attachLegacyBoltzPreimages, sweepStuckHtlcs } from './ark-htlc-sweep';
-import { ARK_LIGHTNING_MAX_SATS, ARK_LIGHTNING_MIN_SATS, ARK_LIGHTNING_SOLVER_CARD } from './ark-lightning';
+import { ARKADE_LIGHTNING_MAX_SATS, ARKADE_LIGHTNING_MIN_SATS, ARKADE_LIGHTNING_SOLVER_CARD } from './ark-lightning';
 
 const bip32 = BIP32Factory(ecc);
 
@@ -193,10 +193,10 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
         wallet,
         repository: new LayerzAssetSwapRepository(storage),
         discovery: {
-          localCards: [{ card: ARK_LIGHTNING_SOLVER_CARD, network: 'bitcoin' }],
+          localCards: [{ card: ARKADE_LIGHTNING_SOLVER_CARD, network: 'bitcoin' }],
         },
       });
-      const bounds = { minSat: ARK_LIGHTNING_MIN_SATS, maxSat: ARK_LIGHTNING_MAX_SATS, maxZeroConfSat: 0 };
+      const bounds = { minSat: ARKADE_LIGHTNING_MIN_SATS, maxSat: ARKADE_LIGHTNING_MAX_SATS, maxZeroConfSat: 0 };
       this._lightningLimits = { receive: bounds, send: { ...bounds } };
       this._lightning = client;
       // Restore of in-flight swaps continues after init. A dead relay must not freeze the wallet.

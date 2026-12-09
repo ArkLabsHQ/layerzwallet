@@ -25,7 +25,7 @@ import { type AssetSwap, type AssetSwapRepository, type MarketsCacheEntry, type 
 import { IStorage } from '../../types/IStorage';
 import { parseStoredTransactionList, parseStoredUtxoList, parseStoredVtxoList, stringifyTransactionList, stringifyUtxoList, stringifyVtxoList } from './ark-wallet-storage';
 
-const ARK_STORAGE_PREFIX = 'ark-sdk-v2';
+const ARKADE_STORAGE_PREFIX = 'ark-sdk-v2';
 
 type WalletState = NonNullable<Awaited<ReturnType<WalletRepository['getWalletState']>>>;
 type RfqSwapRecord = NonNullable<Awaited<ReturnType<AssetSwapRepository['getRfqSwap']>>>;
@@ -51,7 +51,7 @@ export class NamespacedStorage {
     accountNumber: number
   ) {
     const networkId = bytesToHex(sha256(serverUrl)).slice(0, 16);
-    this.namespace = `${ARK_STORAGE_PREFIX}:${networkId}:account_${accountNumber}`;
+    this.namespace = `${ARKADE_STORAGE_PREFIX}:${networkId}:account_${accountNumber}`;
   }
 
   private key(suffix: string) {

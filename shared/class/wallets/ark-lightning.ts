@@ -2,7 +2,7 @@
  * Pinned like Arkade Wallet (`src/lib/beta-solver.card.json`): this solver is not in the
  * registry. Later, read bounds from `client.markets()` for `arkade:bitcoin/slip44:0` <> `bolt11:bitcoin/slip44:0`.
  */
-export const ARK_LIGHTNING_SOLVER_CARD = {
+export const ARKADE_LIGHTNING_SOLVER_CARD = {
   version: 0,
   name: 'beta-solver',
   discovery_pubkey: '66422c952f8dcb96e4d0c3f049cd1e265b8461b916d9913c65c2494b64b4e3ce',
@@ -25,7 +25,7 @@ export const ARK_LIGHTNING_SOLVER_CARD = {
   sig: '7f41233b597eaeb7f697cc1d66a7841df5f262e7977f3a40b00598a68cb34cacf17854a7cf6d86277ad4ba2b364cf1e89185d13f62c57d2db5e4d11367dcbbd4',
 } as const;
 
-const lightningMarket = ARK_LIGHTNING_SOLVER_CARD.markets[0];
+const lightningMarket = ARKADE_LIGHTNING_SOLVER_CARD.markets[0];
 
-export const ARK_LIGHTNING_MIN_SATS = Number(lightningMarket.min_base_amount);
-export const ARK_LIGHTNING_MAX_SATS = Number(lightningMarket.max_base_amount);
+export const ARKADE_LIGHTNING_MIN_SATS = Number(lightningMarket.min_base_amount);
+export const ARKADE_LIGHTNING_MAX_SATS = Number(lightningMarket.max_base_amount);
