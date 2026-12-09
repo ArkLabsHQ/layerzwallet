@@ -46,8 +46,8 @@ function breezApiKeyPlugin(getKey: () => string | undefined): Plugin {
     buildStart() {
       if (!getKey()) {
         this.warn(
-          '[desktop] EXPO_PUBLIC_BREEZ_API_KEY is missing. Liquid (Breez) will not work.\n' +
-            '  Add it to desktop/.env or mobile/.env (same as mobile), then restart Vite (bun run hmr / bun run start).'
+          '[desktop] EXPO_PUBLIC_BREEZ_API_KEY is not set. Build and run do not need it.\n' +
+            '  Liquid (Breez) stays unavailable until you add the key to desktop/.env or mobile/.env and restart Vite.'
         );
       }
     },

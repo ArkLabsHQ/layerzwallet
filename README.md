@@ -35,6 +35,8 @@ This is a monorepo with 3 subprojects, `mobile/`, `ext/` & `desktop/`. Mobile ap
 Shared code (anything that can be reused, cryptography, network fetchers, react hooks) are shared in `shared/`
 
 
+`EXPO_PUBLIC_BREEZ_API_KEY` is not required to build or run on extension, desktop, or mobile. Spark, Arkade, Bitcoin, and the other networks do not read it. Liquid uses the key only when that wallet connects; without it, Liquid fails and the rest of the app keeps running.
+
 ## Installing and Running (ext)
 
 

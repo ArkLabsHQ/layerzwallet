@@ -6,7 +6,7 @@ A fast Electrobun desktop app template with React, plain CSS, and Vite for hot m
 
 Desktop is a **Vite** app: secrets are inlined when Vite **builds** or when the **dev server starts**. Electrobun’s Bun main process does not read `EXPO_PUBLIC_*` for the UI.
 
-Set `EXPO_PUBLIC_BREEZ_API_KEY` (required for Liquid / Breez) in any of these places:
+`EXPO_PUBLIC_BREEZ_API_KEY` is not required to build or run. Spark, Arkade, and the other networks never read it. Set it only when you want Liquid (Breez); without it, Liquid calls fail and the rest of the app keeps running. Any of these places work:
 
 | Location                     | Notes                                              |
 | ---------------------------- | -------------------------------------------------- |
@@ -16,7 +16,7 @@ Set `EXPO_PUBLIC_BREEZ_API_KEY` (required for Liquid / Breez) in any of these pl
 
 ```bash
 cp desktop/.env.example desktop/.env
-# edit desktop/.env and set EXPO_PUBLIC_BREEZ_API_KEY
+# optional: set EXPO_PUBLIC_BREEZ_API_KEY to enable Liquid
 ```
 
 After changing `.env`, restart Vite: stop `bun run hmr` / `bun run dev:hmr` and run again, or run `bun run start` so `vite build` picks up the new value.

@@ -185,8 +185,12 @@ var options = {
     isDevelopment && new ReactRefreshWebpackPlugin(),
     new CleanWebpackPlugin({ verbose: false }),
     new webpack.ProgressPlugin(),
-    // expose and write the allowed env vars on the compiled bundle
-    new webpack.EnvironmentPlugin(['NODE_ENV', 'EXPO_PUBLIC_BREEZ_API_KEY']),
+    // Empty default: Liquid reads this key when it connects. Build and run do not.
+    // An array form throws if the variable is unset, which blocked `npm start` with no .env.
+    new webpack.EnvironmentPlugin({
+      NODE_ENV: 'development',
+      EXPO_PUBLIC_BREEZ_API_KEY: '',
+    }),
     new CopyWebpackPlugin({
       patterns: [
         {

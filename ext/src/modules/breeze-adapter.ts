@@ -39,6 +39,9 @@ class BreezAdapter implements IBreezAdapter {
       return this.sdk;
     }
     await this.sdk?.disconnect();
+    if (!API_KEY) {
+      throw new Error('EXPO_PUBLIC_BREEZ_API_KEY is not set. Liquid is unavailable; the rest of the wallet still runs.');
+    }
     const config = defaultConfig(connection.network, API_KEY);
     config.assetMetadata = getAssertMetadata(connection.network);
     this.sdk = await connect({ mnemonic: connection.mnemonic, config });

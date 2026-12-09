@@ -86,14 +86,17 @@ export async function runSelfDiagnostics(): Promise<DiagnosticResult[]> {
   // --- Individual env var presence (verify each is wired in at runtime; prefix dropped to save space) ---
   // Each must be referenced statically (`process.env.EXPO_PUBLIC_*`) so Vite's `define` inlines it;
   // a dynamic `process.env[name]` lookup is NOT replaced at build time and would always read empty.
-  const envVars: ReadonlyArray<[name: string, value: string | undefined]> = [
-    ['APTABASE_KEY', process.env.EXPO_PUBLIC_APTABASE_KEY],
-    ['BREEZ_API_KEY', process.env.EXPO_PUBLIC_BREEZ_API_KEY],
-    ['GARDEN_APP_ID', process.env.EXPO_PUBLIC_GARDEN_APP_ID],
+  const envVars: ReadonlyArray<[name: string, value: string | undefined, optional: boolean]> = [
+    ['APTABASE_KEY', process.env.EXPO_PUBLIC_APTABASE_KEY, false],
+    ['BREEZ_API_KEY', process.env.EXPO_PUBLIC_BREEZ_API_KEY, true],
+    ['GARDEN_APP_ID', process.env.EXPO_PUBLIC_GARDEN_APP_ID, false],
   ];
-  for (const [name, value] of envVars) {
+  for (const [name, value, optional] of envVars) {
     results.push(
       await check(`env ${name}`, async () => {
+        if (optional && !(typeof value === 'string' && value.length > 0)) {
+          return 'not set — optional (Liquid needs it; build and run do not)';
+        }
         assert(typeof value === 'string' && value.length > 0, 'missing or empty');
         return `present (${(value as string).length} chars)`;
       })
