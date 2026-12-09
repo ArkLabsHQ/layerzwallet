@@ -178,9 +178,7 @@ export async function lazyInitWallet(network: TSupportedLazyInitWalletNetworks, 
       aw.setSecret(masterSeed);
       aw.setAccountNumber(accountNumber);
       aw.setArkServerUrl('https://arkade.computer');
-      aw.setBoltzApiUrl('https://api.ark.boltz.exchange');
       await aw.init(storage);
-      await aw.initLightningSwaps();
       cachedWallets[network][accountNumber] = aw;
       return aw;
     }
@@ -277,6 +275,10 @@ export const sanitizeAndValidateMnemonic = (mnemonic: string): string => {
 
 export const clearWalletCache = () => {
   (Object.keys(cachedWallets) as TSupportedLazyInitWalletNetworks[]).forEach((network) => {
+    Object.values(cachedWallets[network]).forEach((wallet) => {
+      // Spark and Stacks extend ArkWallet and do not hold an Ark SDK wallet.
+      if (wallet.constructor === ArkWallet) void wallet.dispose();
+    });
     cachedWallets[network] = {};
   });
 };

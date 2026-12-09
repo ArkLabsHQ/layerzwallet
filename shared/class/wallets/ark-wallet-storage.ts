@@ -9,18 +9,21 @@ type StoredTapLeaf = { cb: string; s: string };
 type StoredAsset = { assetId: string; amount: string | number | bigint };
 
 /** JSON-safe vtxo row persisted in app storage (matches @arkade-os/sdk repository shape). */
-export type StoredVtxo = Omit<ExtendedVirtualCoin, 'createdAt' | 'tapTree' | 'forfeitTapLeafScript' | 'intentTapLeafScript' | 'extraWitness' | 'assets'> & {
+export type StoredVtxo = Omit<ExtendedVirtualCoin, 'createdAt' | 'tapTree' | 'forfeitTapLeafScript' | 'intentTapLeafScript' | 'proofTapLeafScript' | 'extraWitness' | 'assets'> & {
   createdAt: string | number;
   tapTree: string;
   forfeitTapLeafScript: StoredTapLeaf;
+  /** Present on rows written by SDK 0.5. Older rows only have `intentTapLeafScript`. */
+  proofTapLeafScript?: StoredTapLeaf;
   intentTapLeafScript: StoredTapLeaf;
   extraWitness?: string[];
   assets?: StoredAsset[];
 };
 
-export type StoredUtxo = Omit<ExtendedCoin, 'tapTree' | 'forfeitTapLeafScript' | 'intentTapLeafScript' | 'extraWitness'> & {
+export type StoredUtxo = Omit<ExtendedCoin, 'tapTree' | 'forfeitTapLeafScript' | 'intentTapLeafScript' | 'proofTapLeafScript' | 'extraWitness'> & {
   tapTree: string;
   forfeitTapLeafScript: StoredTapLeaf;
+  proofTapLeafScript?: StoredTapLeaf;
   intentTapLeafScript: StoredTapLeaf;
   extraWitness?: string[];
 };
@@ -51,46 +54,66 @@ const deserializeAsset = (a: StoredAsset) => {
   };
 };
 
-export const serializeVtxo = (v: ExtendedVirtualCoin): StoredVtxo => ({
-  ...v,
-  createdAt: v.createdAt.getTime(),
-  tapTree: hex.encode(v.tapTree),
-  forfeitTapLeafScript: serializeTapLeaf(v.forfeitTapLeafScript),
-  intentTapLeafScript: serializeTapLeaf(v.intentTapLeafScript),
-  extraWitness: v.extraWitness?.map((w) => hex.encode(w)),
-  assets: v.assets?.map(serializeAsset),
-});
+/** SDK 0.5 signs proofs with `proofTapLeafScript`. Rows from 0.4 only stored `intentTapLeafScript`. */
+const proofLeafOf = (coin: { proofTapLeafScript?: TapLeafTuple; intentTapLeafScript?: TapLeafTuple; forfeitTapLeafScript: TapLeafTuple }): TapLeafTuple =>
+  coin.proofTapLeafScript ?? coin.intentTapLeafScript ?? coin.forfeitTapLeafScript;
 
-export const serializeUtxo = (u: ExtendedCoin): StoredUtxo => ({
-  ...u,
-  tapTree: hex.encode(u.tapTree),
-  forfeitTapLeafScript: serializeTapLeaf(u.forfeitTapLeafScript),
-  intentTapLeafScript: serializeTapLeaf(u.intentTapLeafScript),
-  extraWitness: u.extraWitness?.map((w) => hex.encode(w)),
-});
+export const serializeVtxo = (v: ExtendedVirtualCoin): StoredVtxo => {
+  const proof = proofLeafOf(v);
+  return {
+    ...v,
+    createdAt: v.createdAt.getTime(),
+    tapTree: hex.encode(v.tapTree),
+    forfeitTapLeafScript: serializeTapLeaf(v.forfeitTapLeafScript),
+    proofTapLeafScript: serializeTapLeaf(proof),
+    intentTapLeafScript: serializeTapLeaf(v.intentTapLeafScript ?? proof),
+    extraWitness: v.extraWitness?.map((w) => hex.encode(w)),
+    assets: v.assets?.map(serializeAsset),
+  };
+};
+
+export const serializeUtxo = (u: ExtendedCoin): StoredUtxo => {
+  const proof = proofLeafOf(u);
+  return {
+    ...u,
+    tapTree: hex.encode(u.tapTree),
+    forfeitTapLeafScript: serializeTapLeaf(u.forfeitTapLeafScript),
+    proofTapLeafScript: serializeTapLeaf(proof),
+    intentTapLeafScript: serializeTapLeaf(u.intentTapLeafScript ?? proof),
+    extraWitness: u.extraWitness?.map((w) => hex.encode(w)),
+  };
+};
 
 export const serializeTransaction = (t: ArkTransaction) => ({
   ...t,
   assets: t.assets?.map(serializeAsset),
 });
 
-export const deserializeVtxo = (o: StoredVtxo): ExtendedVirtualCoin => ({
-  ...o,
-  createdAt: new Date(o.createdAt),
-  tapTree: hex.decode(o.tapTree),
-  forfeitTapLeafScript: deserializeTapLeaf(o.forfeitTapLeafScript),
-  intentTapLeafScript: deserializeTapLeaf(o.intentTapLeafScript),
-  extraWitness: o.extraWitness?.map((w) => hex.decode(w)),
-  assets: o.assets?.map(deserializeAsset),
-});
+export const deserializeVtxo = (o: StoredVtxo): ExtendedVirtualCoin => {
+  const intent = deserializeTapLeaf(o.intentTapLeafScript);
+  return {
+    ...o,
+    createdAt: new Date(o.createdAt),
+    tapTree: hex.decode(o.tapTree),
+    forfeitTapLeafScript: deserializeTapLeaf(o.forfeitTapLeafScript),
+    proofTapLeafScript: deserializeTapLeaf(o.proofTapLeafScript ?? o.intentTapLeafScript),
+    intentTapLeafScript: intent,
+    extraWitness: o.extraWitness?.map((w) => hex.decode(w)),
+    assets: o.assets?.map(deserializeAsset),
+  };
+};
 
-export const deserializeUtxo = (o: StoredUtxo): ExtendedCoin => ({
-  ...o,
-  tapTree: hex.decode(o.tapTree),
-  forfeitTapLeafScript: deserializeTapLeaf(o.forfeitTapLeafScript),
-  intentTapLeafScript: deserializeTapLeaf(o.intentTapLeafScript),
-  extraWitness: o.extraWitness?.map((w) => hex.decode(w)),
-});
+export const deserializeUtxo = (o: StoredUtxo): ExtendedCoin => {
+  const intent = deserializeTapLeaf(o.intentTapLeafScript);
+  return {
+    ...o,
+    tapTree: hex.decode(o.tapTree),
+    forfeitTapLeafScript: deserializeTapLeaf(o.forfeitTapLeafScript),
+    proofTapLeafScript: deserializeTapLeaf(o.proofTapLeafScript ?? o.intentTapLeafScript),
+    intentTapLeafScript: intent,
+    extraWitness: o.extraWitness?.map((w) => hex.decode(w)),
+  };
+};
 
 export const deserializeTransaction = (o: ArkTransaction & { assets?: StoredAsset[] }) => ({
   ...o,

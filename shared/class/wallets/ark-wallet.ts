@@ -1,13 +1,11 @@
-import { ArkadeSwaps, BoltzSwapProvider, PendingSwap, decodeInvoice } from '@arkade-os/boltz-swap';
-import { ArkAddress, ArkTransaction, ExtendedCoin, ExtendedVirtualCoin, Ramps, SingleKey, TxType, VtxoManager, Wallet, type WalletBalance } from '@arkade-os/sdk';
+import { ArkAddress, Ramps, SingleKey, TxType, VtxoManager, Wallet, type WalletBalance } from '@arkade-os/sdk';
 import { ExpoArkProvider, ExpoIndexerProvider } from '@arkade-os/sdk/adapters/expo';
+import { btcOn, createSwapClient, type Swap, type SwapClient } from '@arkade-os/swap';
 import ecc from '@bitcoinerlab/secp256k1';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
-import { parseStoredTransactionList, parseStoredUtxoList, parseStoredVtxoList, stringifyTransactionList, stringifyUtxoList, stringifyVtxoList } from './ark-wallet-storage';
 import assert from 'assert';
 import BIP32Factory from 'bip32';
 import * as bip39 from 'bip39';
+import bolt11 from 'bolt11';
 
 import { IStorage } from '@shared/types/IStorage';
 import { CommonSwap } from '@shared/types/common-swap';
@@ -20,450 +18,31 @@ import { AbstractHDElectrumWallet } from './abstract-hd-electrum-wallet';
 import { createLightningInvoiceResponse, InterfaceLightningWallet, LightningPaymentLimitsResponse } from './interface-lightning-wallet';
 import { InterfaceAccountBasedWallet } from './interface-account-based-wallet';
 import { InterfaceCanHaveTokens } from './interface-can-have-tokens';
+import { LayerzAssetSwapRepository, LayerzContractRepository, LayerzWalletRepository, NamespacedStorage } from './ark-repositories';
+import { attachLegacyBoltzPreimages, sweepStuckHtlcs } from './ark-htlc-sweep';
+import { ARK_LIGHTNING_MAX_SATS, ARK_LIGHTNING_MIN_SATS, ARK_LIGHTNING_SOLVER_CARD } from './ark-lightning';
 
 const bip32 = BIP32Factory(ecc);
 
-const ARK_STORAGE_PREFIX = 'ark-sdk-v2';
-
-type StoredContract = {
-  label?: string;
-  type: string;
-  params: Record<string, string>;
-  script: string;
-  address: string;
-  state: 'active' | 'inactive';
-  createdAt: number;
-  expiresAt?: number;
-  metadata?: Record<string, unknown>;
-};
-
-type ContractFilter = {
-  script?: string | string[];
-  state?: StoredContract['state'] | StoredContract['state'][];
-  type?: string | string[];
-};
-
-type WalletState = {
-  lastSyncTime?: number;
-  settings?: Record<string, any>;
-};
-
-type PendingSwapFilter = {
-  id?: string | string[];
-  status?: PendingSwap['status'] | PendingSwap['status'][];
-  type?: PendingSwap['type'] | PendingSwap['type'][];
-  orderBy?: 'createdAt';
-  orderDirection?: 'asc' | 'desc';
-};
-
-/**
- * Merge persisted and freshly fetched SDK records without creating duplicates.
- *
- * the SDK writes data over time as wallet state changes. We need one place that
- * says "keep the latest value for each logical record" so our simple storage
- * does not accumulate duplicate VTXOs, UTXOs or transactions forever.
- */
-const mergeByKey = <T>(existing: T[], incoming: T[], toKey: (value: T) => string): T[] => {
-  const next = new Map<string, T>();
-
-  existing.forEach((value) => next.set(toKey(value), value));
-  incoming.forEach((value) => next.set(toKey(value), value));
-
-  return [...next.values()];
-};
-
-/**
- * Small helper that scopes app storage to one Ark wallet instance.
- *
- * the same app can hold multiple Ark accounts and even different Ark servers.
- * This wrapper prevents their persisted SDK state from overwriting each other.
- */
-class NamespacedStorage {
-  private readonly namespace: string;
-
-  constructor(
-    private readonly storage: IStorage,
-    serverUrl: string,
-    accountNumber: number
-  ) {
-    const networkId = bytesToHex(sha256(serverUrl)).slice(0, 16);
-    this.namespace = `${ARK_STORAGE_PREFIX}:${networkId}:account_${accountNumber}`;
-  }
-
-  private key(suffix: string) {
-    return `${this.namespace}:${suffix}`;
-  }
-
-  async readJson<T>(suffix: string, fallback: T): Promise<T> {
-    const raw = await this.storage.getItem(this.key(suffix));
-    if (!raw) return fallback;
-
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed === null) return fallback;
-      return parsed as T;
-    } catch (error) {
-      console.error('ARK storage: failed to read', this.key(suffix), error);
-      return fallback;
-    }
-  }
-
-  async writeJson(suffix: string, value: unknown): Promise<void> {
-    await this.storage.setItem(this.key(suffix), JSON.stringify(value));
-  }
-
-  async clearCoinCacheForAddresses(addresses: string[]): Promise<void> {
-    await Promise.all(addresses.flatMap((address) => [this.storage.setItem(this.key(`wallet:vtxos:${address}`), '[]'), this.storage.setItem(this.key(`wallet:utxos:${address}`), '[]')]));
-  }
-
-  async readVtxos(address: string): Promise<ExtendedVirtualCoin[]> {
-    const raw = await this.storage.getItem(this.key(`wallet:vtxos:${address}`));
-    if (!raw) return [];
-    try {
-      return parseStoredVtxoList(raw);
-    } catch (error) {
-      console.error('ARK storage: failed to parse vtxos for', address, error);
-      return [];
-    }
-  }
-
-  async writeVtxos(address: string, vtxos: ExtendedVirtualCoin[]): Promise<void> {
-    await this.storage.setItem(this.key(`wallet:vtxos:${address}`), stringifyVtxoList(vtxos));
-  }
-
-  async readUtxos(address: string): Promise<ExtendedCoin[]> {
-    const raw = await this.storage.getItem(this.key(`wallet:utxos:${address}`));
-    if (!raw) return [];
-    try {
-      return parseStoredUtxoList(raw);
-    } catch (error) {
-      console.error('ARK storage: failed to parse utxos for', address, error);
-      return [];
-    }
-  }
-
-  async writeUtxos(address: string, utxos: ExtendedCoin[]): Promise<void> {
-    await this.storage.setItem(this.key(`wallet:utxos:${address}`), stringifyUtxoList(utxos));
-  }
-
-  async readTransactions(address: string): Promise<ArkTransaction[]> {
-    const raw = await this.storage.getItem(this.key(`wallet:txs:${address}`));
-    if (!raw) return [];
-    try {
-      return parseStoredTransactionList(raw);
-    } catch (error) {
-      console.error('ARK storage: failed to parse transactions for', address, error);
-      return [];
-    }
-  }
-
-  async writeTransactions(address: string, txs: ArkTransaction[]): Promise<void> {
-    await this.storage.setItem(this.key(`wallet:txs:${address}`), stringifyTransactionList(txs));
-  }
-}
-
-/**
- * Minimal wallet repository implementation expected by the Ark SDK.
- *
- * the SDK wants repository objects, while this app stores data in a simpler
- * key-value backend. This class bridges that mismatch just enough for the SDK
- * to persist new wallet state going forward.
- */
-class LayerzWalletRepository {
-  readonly version = 1 as const;
-
-  constructor(private readonly storage: NamespacedStorage) {}
-
-  /**
-   * Clear all cached SDK wallet state for this Ark wallet only.
-   *
-   * a reset should wipe just this account/server combination, not unrelated
-   * wallets stored elsewhere in the app.
-   */
-  async clear(): Promise<void> {
-    const addresses = await this.getTrackedAddresses();
-    await Promise.all(addresses.flatMap((address) => [this.storage.writeVtxos(address, []), this.storage.writeUtxos(address, []), this.storage.writeTransactions(address, [])]));
-    await this.storage.writeJson('wallet:addresses', []);
-    await this.storage.writeJson('wallet:state', null);
-  }
-
-  async getVtxos(address: string): Promise<ExtendedVirtualCoin[]> {
-    return this.storage.readVtxos(address);
-  }
-
-  async saveVtxos(address: string, vtxos: ExtendedVirtualCoin[]): Promise<void> {
-    const existing = await this.getVtxos(address);
-    await this.trackAddress(address);
-    await this.storage.writeVtxos(
-      address,
-      mergeByKey(existing, vtxos, (item) => `${item.txid}:${item.vout}`)
-    );
-  }
-
-  async deleteVtxos(address: string): Promise<void> {
-    await this.storage.writeVtxos(address, []);
-  }
-
-  async getUtxos(address: string): Promise<ExtendedCoin[]> {
-    return this.storage.readUtxos(address);
-  }
-
-  async saveUtxos(address: string, utxos: ExtendedCoin[]): Promise<void> {
-    const existing = await this.getUtxos(address);
-    await this.trackAddress(address);
-    await this.storage.writeUtxos(
-      address,
-      mergeByKey(existing, utxos, (item) => `${item.txid}:${item.vout}`)
-    );
-  }
-
-  async deleteUtxos(address: string): Promise<void> {
-    await this.storage.writeUtxos(address, []);
-  }
-
-  async getTransactionHistory(address: string): Promise<ArkTransaction[]> {
-    return this.storage.readTransactions(address);
-  }
-
-  /**
-   * Merge new transaction snapshots into persisted history for one address.
-   *
-   * the same Ark transaction may be seen many times as its status evolves.
-   * We want an upsert behavior, not duplicate entries in local history.
-   */
-  async saveTransactions(address: string, txs: ArkTransaction[]): Promise<void> {
-    const existing = await this.getTransactionHistory(address);
-    await this.trackAddress(address);
-    await this.storage.writeTransactions(
-      address,
-      mergeByKey(existing, txs, (tx) => `${tx.key.boardingTxid}:${tx.key.commitmentTxid}:${tx.key.arkTxid}`)
-    );
-  }
-
-  async deleteTransactions(address: string): Promise<void> {
-    await this.storage.writeTransactions(address, []);
-  }
-
-  async getWalletState(): Promise<WalletState | null> {
-    return this.storage.readJson<WalletState | null>('wallet:state', null);
-  }
-
-  async saveWalletState(state: WalletState): Promise<void> {
-    await this.storage.writeJson('wallet:state', state);
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    // no-op
-  }
-
-  private async getTrackedAddresses(): Promise<string[]> {
-    return this.storage.readJson<string[]>('wallet:addresses', []);
-  }
-
-  private async trackAddress(address: string): Promise<void> {
-    const addresses = await this.getTrackedAddresses();
-    if (addresses.includes(address)) return;
-    await this.storage.writeJson('wallet:addresses', [...addresses, address]);
-  }
-}
-
-/**
- * Minimal swap repository for Ark <-> Lightning swap state.
- *
- * the Boltz swap library needs persistence for in-flight swaps.
- */
-class LayerzSwapRepository {
-  readonly version = 1 as const;
-
-  constructor(private readonly storage: NamespacedStorage) {}
-
-  /**
-   * Save or update a swap in the bucket that matches its type.
-   *
-   * swap records change status over time, so later writes should replace the
-   * earlier version with the same id instead of appending duplicates.
-   */
-  async saveSwap<T extends PendingSwap>(swap: T): Promise<void> {
-    const swaps = await this.readSwaps<T>(swap.type);
-    const index = swaps.findIndex((existingSwap) => existingSwap.id === swap.id);
-
-    if (index === -1) {
-      swaps.push(swap);
-    } else {
-      swaps[index] = swap;
-    }
-
-    await this.writeSwaps(swap.type, swaps);
-  }
-
-  /**
-   * Delete a swap by id without requiring the caller to know its type first.
-   *
-   * many call sites only know the id and should not need extra bookkeeping for
-   * whether the swap was reverse, submarine or chain.
-   */
-  async deleteSwap(id: string): Promise<void> {
-    for (const type of this.allSwapTypes()) {
-      const swaps = await this.readSwaps(type);
-      await this.writeSwaps(
-        type,
-        swaps.filter((swap) => swap.id !== id)
-      );
-    }
-  }
-
-  /**
-   * Recreate the small subset of query behavior the swap SDK expects.
-   *
-   * we replaced a heavier repository implementation with key-value storage, so
-   * this method preserves only the filtering/sorting behavior the wallet uses.
-   */
-  async getAllSwaps<T extends PendingSwap>(filter?: PendingSwapFilter): Promise<T[]> {
-    let swaps: PendingSwap[] = [...(await this.readSwaps('reverse')), ...(await this.readSwaps('submarine')), ...(await this.readSwaps('chain'))];
-
-    if (filter?.id) {
-      const ids = Array.isArray(filter.id) ? filter.id : [filter.id];
-      swaps = swaps.filter((swap) => ids.includes(swap.id));
-    }
-
-    if (filter?.status) {
-      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
-      swaps = swaps.filter((swap) => statuses.includes(swap.status));
-    }
-
-    if (filter?.type) {
-      const types = Array.isArray(filter.type) ? filter.type : [filter.type];
-      swaps = swaps.filter((swap) => types.includes(swap.type));
-    }
-
-    if (filter?.orderBy === 'createdAt') {
-      swaps.sort((a, b) => a.createdAt - b.createdAt);
-      if (filter.orderDirection !== 'asc') swaps.reverse();
-    }
-
-    return swaps as T[];
-  }
-
-  async clear(): Promise<void> {
-    for (const type of this.allSwapTypes()) {
-      await this.writeSwaps(type, []);
-    }
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    // no-op
-  }
-
-  /**
-   * Read one swap bucket and discard anything that does not look like a swap.
-   *
-   * bad persisted data should not crash swap recovery or invoice checks.
-   */
-  private async readSwaps<T extends PendingSwap>(type: PendingSwap['type']): Promise<T[]> {
-    const parsed = await this.storage.readJson<PendingSwap[]>(`swaps:${type}`, []);
-    return parsed.filter((swap): swap is T => !!swap && typeof swap === 'object' && 'id' in swap && 'type' in swap);
-  }
-
-  private async writeSwaps(type: PendingSwap['type'], swaps: PendingSwap[]): Promise<void> {
-    await this.storage.writeJson(`swaps:${type}`, swaps);
-  }
-
-  private allSwapTypes(): PendingSwap['type'][] {
-    return ['reverse', 'submarine', 'chain'];
-  }
-}
-
-/**
- * Small contract repository used by the Ark SDK contract manager.
- *
- * Ark Lightning and contract watching rely on persisted contracts, but this
- * project does not use the SDK's heavier storage backends here.
- */
-class LayerzContractRepository {
-  readonly version = 1 as const;
-
-  constructor(private readonly storage: NamespacedStorage) {}
-
-  async clear(): Promise<void> {
-    await this.writeContracts([]);
-  }
-
-  /**
-   * Return saved contracts with optional filtering.
-   *
-   * the SDK contract manager loads all contracts at startup and also asks for
-   * narrower subsets when updating or deleting specific entries.
-   */
-  async getContracts(filter?: ContractFilter): Promise<StoredContract[]> {
-    const contracts = await this.readContracts();
-    if (!filter) return contracts;
-
-    return contracts.filter((contract) => {
-      return this.matches(contract.script, filter.script) && this.matches(contract.state, filter.state) && this.matches(contract.type, filter.type);
-    });
-  }
-
-  /**
-   * Upsert a contract using its script as the stable identifier.
-   *
-   * scripts uniquely identify contracts in the SDK, so updates need to replace
-   * by script rather than creating multiple copies of the same contract.
-   */
-  async saveContract(contract: StoredContract): Promise<void> {
-    const contracts = await this.readContracts();
-    const nextContracts = contracts.filter((existingContract) => existingContract.script !== contract.script);
-    nextContracts.push(contract);
-    await this.writeContracts(nextContracts);
-  }
-
-  async deleteContract(script: string): Promise<void> {
-    const contracts = await this.readContracts();
-    await this.writeContracts(contracts.filter((contract) => contract.script !== script));
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    // no-op
-  }
-
-  private matches<T>(value: T, criterion?: T | T[]): boolean {
-    if (criterion === undefined) return true;
-    return Array.isArray(criterion) ? criterion.includes(value) : value === criterion;
-  }
-
-  /**
-   * Read all persisted contracts and keep only structurally valid entries.
-   *
-   * if cached storage contains junk, we prefer to skip it and let the wallet
-   * rebuild useful state rather than fail during startup.
-   */
-  private async readContracts(): Promise<StoredContract[]> {
-    const parsed = await this.storage.readJson<StoredContract[]>('contracts', []);
-    return parsed.filter(
-      (contract): contract is StoredContract =>
-        !!contract &&
-        typeof contract === 'object' &&
-        typeof contract.script === 'string' &&
-        typeof contract.address === 'string' &&
-        typeof contract.type === 'string' &&
-        typeof contract.createdAt === 'number'
-    );
-  }
-
-  private async writeContracts(contracts: StoredContract[]): Promise<void> {
-    await this.storage.writeJson('contracts', contracts);
-  }
-}
+/** Written only after restore() succeeds. A failed upgrade retries on the next boot. */
+const SDK05_MIGRATION_FLAG = 'migration:sdk05';
+const HTLC_SWEEP_COOLDOWN_MS = 30_000;
 
 export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLightningWallet, InterfaceAccountBasedWallet, InterfaceCanHaveTokens {
   private _wallet: Wallet | undefined = undefined;
-  private _arkadeLightning: ArkadeSwaps | undefined = undefined;
+  private _lightning: SwapClient | undefined = undefined;
   private _arkServerUrl: string = 'https://mutinynet.arkade.sh';
-  private _boltzApiUrl: string = '';
   protected _accountNumber: number = 0;
   private _manager: VtxoManager | undefined = undefined;
   private _arkStorage: IStorage | undefined = undefined;
   private _arkTokenBalances: CachedTokenInfo[] = [];
   _lastTokensFetch: number = 0;
+  private _lastHtlcSweep = 0;
+  private _namespace?: NamespacedStorage;
+  private _disposePromise?: Promise<void>;
+
+  /** In-flight SDK wallets, so a new init waits out the previous settle poll. */
+  private static _inflightDisposes = new Set<Promise<void>>();
 
   setAccountNumber(value: number) {
     this._accountNumber = value;
@@ -474,9 +53,41 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     this._arkServerUrl = url;
   }
 
-  setBoltzApiUrl(url: string) {
-    assert(!this._arkadeLightning, 'Already initialized');
-    this._boltzApiUrl = url;
+  /** Stop the settle poll and the swap client. Safe before init and safe to call twice. */
+  dispose(): Promise<void> {
+    if (this._disposePromise) return this._disposePromise;
+    if (!this._wallet && !this._lightning) return Promise.resolve();
+
+    const job = this._disposeBody();
+    this._disposePromise = job;
+    ArkWallet._inflightDisposes.add(job);
+    void job.finally(() => {
+      this._disposePromise = undefined;
+      ArkWallet._inflightDisposes.delete(job);
+    });
+    return job;
+  }
+
+  private static async waitForDisposes(): Promise<void> {
+    while (ArkWallet._inflightDisposes.size > 0) {
+      await Promise.allSettled([...ArkWallet._inflightDisposes]);
+    }
+  }
+
+  private async _disposeBody(): Promise<void> {
+    const wallet = this._wallet;
+    const lightning = this._lightning;
+    this._wallet = undefined;
+    this._manager = undefined;
+    this._lightning = undefined;
+    this._namespace = undefined;
+    try {
+      await lightning?.[Symbol.asyncDispose]();
+      await wallet?.dispose();
+    } catch (error) {
+      globalThis.handleError?.(error, 'ark-wallet.ts');
+      console.log('ARK dispose error:', error);
+    }
   }
 
   _getIdentity() {
@@ -497,11 +108,13 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   }
 
   async init(layerzStorage: IStorage) {
+    await this.dispose();
+    await ArkWallet.waitForDisposes();
     this._arkStorage = layerzStorage;
-    this._arkadeLightning = undefined;
 
     const identity = this._getIdentity();
     const storage = new NamespacedStorage(layerzStorage, this._arkServerUrl, this._accountNumber);
+    this._namespace = storage;
     const walletRepository = new LayerzWalletRepository(storage);
     const contractRepository = new LayerzContractRepository(storage);
 
@@ -513,34 +126,41 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       },
       arkProvider: new ExpoArkProvider(this._arkServerUrl),
       indexerProvider: new ExpoIndexerProvider(this._arkServerUrl),
+      // The settle poll renews expiring outputs and migrates a deprecated signer while this process is alive.
+      settlementConfig: {
+        vtxoThreshold: 3 * 24 * 60 * 60,
+        deprecatedSignerMigration: true,
+      },
     });
     this._wallet = wallet;
-
     this._manager = await wallet.getVtxoManager();
 
-    await this._runOneTimeVtxoRecovery(storage);
-    await this._runDeprecatedSignerMigration();
+    await this._migrateToSdk05(storage);
+    await this._startLightning(storage);
   }
 
   /**
-   * Discover VTXOs under rotated server signers and migrate them to the
-   * current signer before the operator cutoff closes cooperative spending.
+   * One restore per namespace after the 0.5 upgrade, then an explicit sweep of any HTLC
+   * still holding coins. The flag is written only after restore() succeeds. Cached rows
+   * stay: the codecs skip a bad row, and restore rewrites the rest. Renewal after this
+   * boot is the settle poll, not a second pass on every balance read.
    */
-  private async _runDeprecatedSignerMigration(): Promise<void> {
+  private async _migrateToSdk05(storage: NamespacedStorage): Promise<void> {
     assert(this._wallet, 'Ark wallet not initialized');
     assert(this._manager, 'VtxoManager not initialized');
 
     try {
-      await this._wallet.restore();
-      const managerWithMigration = this._manager as typeof this._manager & {
-        migrateDeprecatedSignerVtxos?: () => Promise<{ rotated?: boolean; vtxos?: { txid?: string }; boarding?: { txid?: string } }>;
-      };
-      const migrateDeprecatedSignerVtxos = managerWithMigration.migrateDeprecatedSignerVtxos;
-      if (typeof migrateDeprecatedSignerVtxos !== 'function') {
-        return;
+      if (!(await storage.readJson<boolean>(SDK05_MIGRATION_FLAG, false))) {
+        await this._wallet.restore();
+        await storage.writeJson(SDK05_MIGRATION_FLAG, true);
       }
+    } catch (error) {
+      globalThis.handleError?.(error, 'ark-wallet.ts');
+      console.log('ARK sdk 0.5 restore error:', error);
+    }
 
-      const report = await migrateDeprecatedSignerVtxos();
+    try {
+      const report = await this._manager.migrateDeprecatedSignerVtxos();
       if (report.rotated || report.vtxos?.txid || report.boarding?.txid) {
         console.log('ARK deprecated-signer migration:', report);
       }
@@ -549,103 +169,57 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       console.log('ARK deprecated-signer migration error:', error);
     }
 
-    // Runs regardless of migration success: a failed/partial migration is exactly
-    // when the wallet is most likely to still hold funds under a rotated signer.
-    await this._resyncIfDeprecatedSignerContracts();
+    await this._sweepStuckHtlcs(true);
   }
 
-  /** Drop the incremental sync cursor when this wallet still has active contracts under a deprecated server signer. */
-  private async _resyncIfDeprecatedSignerContracts(): Promise<void> {
-    assert(this._wallet, 'Ark wallet not initialized');
+  /** Mainnet Arkade only. The pinned solver card is a bitcoin card. */
+  private _lightningEnabled(): boolean {
+    return this._arkServerUrl.includes('arkade.computer');
+  }
 
+  private async _startLightning(storage: NamespacedStorage): Promise<void> {
+    if (!this._wallet || !this._lightningEnabled()) return;
+
+    let client: SwapClient | undefined;
     try {
-      const info = await this._wallet.arkProvider.getInfo();
-      if (!info.deprecatedSigners?.length) return;
-
-      const normalizeKey = (pubkey: string) => {
-        const hex = pubkey.toLowerCase();
-        return hex.length === 66 ? hex.slice(2) : hex;
-      };
-
-      const deprecatedKeys = new Set(info.deprecatedSigners.map((s) => normalizeKey(s.pubkey)));
-
-      // Only active contracts can still hold spendable funds; inactive/completed
-      // ones lingering in storage must not force a re-bootstrap on every init.
-      const contracts = await (await this._wallet.getContractManager()).getContracts({ state: 'active' });
-      const hasDeprecatedContract = contracts.some((c) => {
-        const pk = c.params?.serverPubKey;
-        return typeof pk === 'string' && deprecatedKeys.has(normalizeKey(pk));
+      client = createSwapClient({
+        wallet: this._wallet,
+        repository: new LayerzAssetSwapRepository(storage),
+        discovery: {
+          localCards: [{ card: ARK_LIGHTNING_SOLVER_CARD, network: 'bitcoin' }],
+        },
       });
-
-      if (hasDeprecatedContract) {
-        await this._wallet.clearSyncCursor();
-      }
+      await client.ready;
+      this._lightning = client;
     } catch (error) {
       globalThis.handleError?.(error, 'ark-wallet.ts');
-      console.log('ARK deprecated-signer resync check error:', error);
+      console.log('ARK lightning init error:', error);
+      await client?.[Symbol.asyncDispose]().catch((disposeError) => {
+        console.log('ARK lightning dispose error:', disposeError);
+      });
     }
   }
 
-  /**
-   * One-time recovery for wallets whose local VTXO cache was corrupted by older
-   * code. Clears the SDK sync cursor so the next balance/history fetch
-   * re-bootstraps from the indexer and re-persists with the corrected codec.
-   */
-  private async _runOneTimeVtxoRecovery(storage: NamespacedStorage): Promise<void> {
-    const RECOVERY_FLAG = 'recovery:vtxoStorageV1';
-
+  private async _sweepStuckHtlcs(force: boolean): Promise<void> {
+    if (!this._wallet || !this._namespace) return;
+    const now = Date.now();
+    if (!force && now - this._lastHtlcSweep < HTLC_SWEEP_COOLDOWN_MS) return;
+    this._lastHtlcSweep = now;
     try {
-      if (await storage.readJson<boolean>(RECOVERY_FLAG, false)) return;
-
-      const addresses = await storage.readJson<string[]>('wallet:addresses', []);
-      if (addresses.length > 0) {
-        await storage.clearCoinCacheForAddresses(addresses);
-      }
-      await this._wallet?.clearSyncCursor();
-      await storage.writeJson(RECOVERY_FLAG, true);
+      await attachLegacyBoltzPreimages(this._wallet, this._namespace);
+      await sweepStuckHtlcs(this._wallet);
     } catch (error) {
       globalThis.handleError?.(error, 'ark-wallet.ts');
+      console.log('ARK HTLC sweep error:', error);
     }
-  }
-
-  async initLightningSwaps() {
-    assert(this._wallet, 'Ark wallet must be initialized first');
-    assert(this._arkStorage, 'Ark wallet storage is not initialized');
-    assert(this._boltzApiUrl, 'Boltz Api Url is not set');
-
-    const swapProvider = new BoltzSwapProvider({
-      apiUrl: this._boltzApiUrl,
-      network: this._arkServerUrl.includes('mutiny') ? 'mutinynet' : 'bitcoin',
-    });
-
-    this._arkadeLightning = await ArkadeSwaps.create({
-      wallet: this._wallet,
-      swapProvider,
-      swapRepository: new LayerzSwapRepository(new NamespacedStorage(this._arkStorage, this._arkServerUrl, this._accountNumber)),
-      swapManager: false,
-    });
   }
 
   async getOffchainBalance() {
     assert(this._wallet, 'Ark wallet not initialized');
-    assert(this._manager, 'this._manager is undefined');
 
-    if (this._arkadeLightning) {
-      await this._attemptToClaimPendingVHTLCs();
-    }
-
-    // renew VTXO:
-    try {
-      const expiringVtxos = await this._manager.getExpiringVtxos();
-      if (expiringVtxos.length > 0) {
-        console.log(`Renewing ${expiringVtxos.length} expiring VTXOs...`);
-        const renewTxid = await this._manager.renewVtxos();
-        console.log('Renewal transaction:', renewTxid);
-      }
-    } catch (error) {
-      globalThis.handleError?.(error, 'ark-wallet.ts');
-      console.log('ARK Error renewing VTXOs:', error);
-    }
+    // Renewal and deprecated-signer migration run on the settle poll started in init.
+    // This only retries HTLCs whose refund path was still shut.
+    await this._sweepStuckHtlcs(false);
 
     const balance = await this._wallet.getBalance();
     await this._populateArkTokenCacheFromWalletBalance(balance);
@@ -653,11 +227,10 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     return balance.available;
   }
 
-  /** Force a full VTXO re-sync from the Ark indexer on the next balance fetch. */
+  /** Full re-sync from the indexer now. */
   async resyncFromIndexer() {
     assert(this._wallet, 'Ark wallet not initialized');
-    await this._wallet.clearSyncCursor();
-    // the next balance fetch performs the full re-bootstrap and re-caches everything
+    await this._wallet.restore();
     return this.getOffchainBalance();
   }
 
@@ -667,7 +240,7 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     const cached: CachedTokenInfo[] = [];
 
     for (const { assetId, amount } of assets) {
-      if (amount <= 0) continue;
+      if (amount <= 0n) continue;
 
       let name = `${assetId.slice(0, 16)}…`;
       let symbol = '';
@@ -725,28 +298,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       address,
       assets: [{ assetId: tokenId, amount }],
     });
-  }
-
-  async _attemptToClaimPendingVHTLCs() {
-    assert(this._wallet, 'Ark wallet not initialized');
-    assert(this._arkadeLightning, 'Ark Lightning not initialized');
-
-    const arkadeLightning = this._arkadeLightning;
-    const pendingReverseSwaps = await arkadeLightning.getPendingReverseSwaps();
-    if ((pendingReverseSwaps ?? []).length > 0) console.log('got', pendingReverseSwaps?.length ?? [], 'pending swaps');
-
-    await Promise.allSettled(
-      (pendingReverseSwaps ?? []).map(async (swap) => {
-        console.log(`claiming ${swap.id}...`);
-        try {
-          await arkadeLightning.claimVHTLC(swap);
-          console.log(`${swap.id} claimed!`);
-        } catch (error: any) {
-          globalThis.handleError?.(error, 'ark-wallet.ts');
-          console.log(`could not claim ${swap.id}:`, error?.message ?? error);
-        }
-      })
-    );
   }
 
   async pay(address: string, amount: number): Promise<string> {
@@ -810,87 +361,57 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     return commonTransactions;
   }
 
-  async createLightningInvoice(amountSats: number, memo: string): Promise<createLightningInvoiceResponse> {
-    assert(this._arkadeLightning, 'Ark Lightning not initialized');
-    assert(amountSats > 333, 'Only invoices > 333 sat allowed');
+  async createLightningInvoice(amountSats: number, _memo: string): Promise<createLightningInvoiceResponse> {
+    assert(this._lightning, 'Ark Lightning not initialized');
+    if (amountSats < ARK_LIGHTNING_MIN_SATS || amountSats > ARK_LIGHTNING_MAX_SATS) {
+      throw new Error(`Lightning amount must be between ${ARK_LIGHTNING_MIN_SATS} and ${ARK_LIGHTNING_MAX_SATS} sats`);
+    }
 
-    const result = await this._arkadeLightning.createLightningInvoice({
-      amount: amountSats,
-      description: memo,
-    });
-
-    console.log('Expiry (seconds):', result.expiry);
-    console.log('Lightning Invoice:', result.invoice);
-    console.log('Payment Hash:', result.paymentHash);
-    console.log('Pending swap', result.pendingSwap);
-    console.log('Preimage', result.preimage);
+    // The solver mints the invoice. It does not carry a payer-visible memo.
+    const request = await this._lightning.receive({ via: 'lightning', amount: BigInt(amountSats) });
+    const credited = BigInt(amountSats);
+    const asked = request.give.amount;
+    const serviceFeeSat = Number(asked > credited ? asked - credited : 0n);
 
     return {
-      invoice: result.invoice,
-      serviceFeeSat: 1, // FIXME: hardcoded till Ark sdk provides actual number
+      invoice: request.artifact.bolt11,
+      serviceFeeSat,
     };
   }
 
   fetchLightningLimits(): Promise<LightningPaymentLimitsResponse> {
-    // fixme
-    return Promise.resolve({
-      receive: {
-        minSat: 333,
-        maxSat: 100000000,
-        maxZeroConfSat: 0,
-      },
-      send: {
-        minSat: 333,
-        maxSat: 100000000,
-        maxZeroConfSat: 0,
-      },
-    });
+    const limits = { minSat: ARK_LIGHTNING_MIN_SATS, maxSat: ARK_LIGHTNING_MAX_SATS, maxZeroConfSat: 0 };
+    return Promise.resolve({ receive: limits, send: { ...limits } });
   }
 
   async isInvoicePaid(invoice: string): Promise<boolean> {
-    const { paymentHash } = decodeInvoice(invoice);
-    if (!paymentHash) throw new Error('Payment hash not found in invoice');
-    return this.isInvoicePaidByHash(paymentHash);
+    return this.isInvoicePaidByHash(paymentHashOfInvoice(invoice));
   }
 
   async isInvoicePaidByHash(preimageHash: string): Promise<boolean> {
-    assert(this._arkadeLightning, 'Ark Lightning not initialized');
+    assert(this._lightning, 'Ark Lightning not initialized');
     if (!preimageHash) throw new Error('No preimage hash provided');
 
-    await this._attemptToClaimPendingVHTLCs();
-
     const target = preimageHash.toLowerCase();
-    for (const swap of (await this._arkadeLightning.getSwapHistory()) ?? []) {
-      if (swap.status !== 'invoice.settled' || swap.type !== 'reverse') continue;
-      try {
-        const { paymentHash } = decodeInvoice(swap.response.invoice);
-        if (paymentHash?.toLowerCase() === target) return true;
-      } catch {
-        // ignore malformed persisted invoices, dont let one bad record break the lookup
-      }
-    }
-    return false;
+    const swaps = await this._lightning.swaps();
+    return swaps.some((swap) => swap.outcome === 'claimed' && paymentHashOfSwap(swap) === target);
   }
 
-  async payLightningInvoice(invoice: string): Promise<boolean> {
-    assert(this._arkadeLightning, 'Ark Lightning not initialized');
-    const invoiceDetails = decodeInvoice(invoice);
+  async payLightningInvoice(invoice: string, maxFeePercentage: number = 1): Promise<boolean> {
+    assert(this._lightning, 'Ark Lightning not initialized');
+    const decoded = bolt11.decode(invoice);
+    if (!decoded.satoshis) throw new Error('Cant pay zero-amount invoices');
 
-    console.log('Invoice amount:', invoiceDetails.amountSats, 'sats');
-    console.log('Description:', invoiceDetails.description);
-    console.log('Payment Hash:', invoiceDetails.paymentHash);
-
-    const paymentResult = await this._arkadeLightning.sendLightningPayment({ invoice });
-
-    console.log('Payment successful!');
-    console.log('Amount:', paymentResult.amount);
-    console.log('Preimage:', paymentResult.preimage);
-    console.log('Transaction ID:', paymentResult.txid);
+    const maxFeeSats = BigInt(Math.max(1, Math.ceil((decoded.satoshis * maxFeePercentage) / 100)));
+    const result = await this._lightning.pay(invoice, {
+      maxFee: { amount: maxFeeSats, asset: btcOn('arkade', 'bitcoin') },
+    });
+    if (result.kind !== 'swap') throw new Error('expected a lightning swap');
     return true;
   }
 
   allowLightning() {
-    return !!this._arkadeLightning;
+    return !!this._lightning;
   }
 
   async getOnchainDepositAddress(): Promise<string> {
@@ -1002,4 +523,23 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   isAddressValid(address: string): boolean {
     return ArkWallet.isAddressValid(address);
   }
+}
+
+function paymentHashOfInvoice(invoice: string): string {
+  const decoded = bolt11.decode(invoice);
+  const hash = decoded.tags.find((tag) => tag.tagName === 'payment_hash')?.data;
+  if (typeof hash !== 'string' || hash.length === 0) throw new Error('Payment hash not found in invoice');
+  return hash.toLowerCase();
+}
+
+function paymentHashOfSwap(swap: Swap): string | undefined {
+  if (swap.lock?.hash) return swap.lock.hash.toLowerCase();
+  if (swap.artifact?.kind === 'invoice') {
+    try {
+      return paymentHashOfInvoice(swap.artifact.bolt11);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
