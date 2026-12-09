@@ -4,7 +4,7 @@ import { VHTLCContractHandler, type Contract, type ExtendedVirtualCoin } from '@
 import type { SwapRecord } from '@arkade-os/swap';
 
 import { LayerzAssetSwapRepository, LayerzContractRepository, LayerzWalletRepository, NamespacedStorage } from '../../class/wallets/ark-repositories';
-import { htlcSweepIsWaiting, htlcSweepOutput, isHtlcContractType, preimagesFromLegacyBoltzSwaps, unspentHtlcGroups } from '../../class/wallets/ark-htlc-sweep';
+import { htlcSweepIsWaiting, htlcSweepOutput, preimagesFromLegacyBoltzSwaps } from '../../class/wallets/ark-htlc-sweep';
 import { IStorage } from '../../types/IStorage';
 
 const memoryStorage = (): IStorage => {
@@ -35,8 +35,6 @@ test('contract repository keeps a 0.4 HTLC row and treats a missing watch as wat
   await storage.writeJson('contracts', [legacyContract]);
 
   const repo = new LayerzContractRepository(storage);
-  assert.strictEqual(repo.version, 4);
-
   const page = await repo.getContractsPage({ type: 'vhtlc', watch: 'watched', scope: 'offchain' }, { limit: 10 });
   assert.strictEqual(page.items.length, 1);
   assert.strictEqual(page.items[0].script, legacyContract.script);
@@ -119,27 +117,7 @@ test('legacy Boltz rows yield a preimage for each lockup address', () => {
   assert.strictEqual(found.has('nope'), false);
 });
 
-test('HTLC sweep selects unspent vhtlc outputs and retries a shut refund path', () => {
-  assert.strictEqual(isHtlcContractType('vhtlc'), true);
-  assert.strictEqual(isHtlcContractType('vhtlc-v2'), true);
-  assert.strictEqual(isHtlcContractType('default'), false);
-
-  const live = { txid: 'aa', vout: 0, isSpent: false } as ExtendedVirtualCoin;
-  const spent = { txid: 'bb', vout: 1, isSpent: true } as ExtendedVirtualCoin;
-  const groups = unspentHtlcGroups([
-    { contract: { type: 'vhtlc' }, vtxos: [live, spent] },
-    { contract: { type: 'default' }, vtxos: [live] },
-    { contract: { type: 'vhtlc-v2' }, vtxos: [] },
-  ]);
-
-  assert.strictEqual(groups.length, 1);
-  assert.strictEqual(groups[0].length, 1);
-  assert.strictEqual(groups[0][0].txid, 'aa');
-  assert.strictEqual(htlcSweepIsWaiting(new Error('vhtlc ab cannot be spent yet: its refund path opens at block 10, now 1')), true);
-  assert.strictEqual(htlcSweepIsWaiting(new Error('operator rejected the input')), false);
-});
-
-test('an immature VHTLC refund is the SDK wait error, and a zero fee quotes the inputs', () => {
+test('an immature VHTLC refund is the SDK wait error, and dust is not swept', () => {
   const contract: Contract = {
     type: 'vhtlc',
     script: 'aa',

@@ -56,7 +56,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     this._arkServerUrl = url;
   }
 
-  /** Stop the settle poll and the swap client. Safe before init and safe to call twice. */
   dispose(): Promise<void> {
     if (this._disposePromise) return this._disposePromise;
     if (!this._wallet && !this._lightning && !this._sweeping) return Promise.resolve();
@@ -149,12 +148,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     await this._startLightning(storage);
   }
 
-  /**
-   * One restore per namespace after the 0.5 upgrade, then an explicit sweep of any HTLC
-   * still holding coins. The flag is written only after restore() succeeds. Cached rows
-   * stay: the codecs skip a bad row, and restore rewrites the rest. Renewal after this
-   * boot is the settle poll, not a second pass on every balance read.
-   */
   private async _migrateToSdk05(storage: NamespacedStorage): Promise<void> {
     assert(this._wallet, 'Ark wallet not initialized');
     assert(this._manager, 'VtxoManager not initialized');
@@ -182,7 +175,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     await this._sweepStuckHtlcs(true);
   }
 
-  /** Mainnet Arkade only. The preview solver card is a bitcoin card. */
   private _lightningEnabled(): boolean {
     try {
       return new URL(this._arkServerUrl).hostname === 'arkade.computer';
@@ -200,7 +192,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       client = createSwapClient({
         wallet,
         repository: new LayerzAssetSwapRepository(storage),
-        // Pinned like Arkade Wallet: the solver is not in the registry. See ark-lightning.ts.
         discovery: {
           localCards: [{ card: ARK_LIGHTNING_SOLVER_CARD, network: 'bitcoin' }],
         },
@@ -252,8 +243,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   async getOffchainBalance() {
     assert(this._wallet, 'Ark wallet not initialized');
 
-    // Renewal and deprecated-signer migration run on the settle poll started in init.
-    // This only retries HTLCs whose refund path was still shut.
     await this._sweepStuckHtlcs(false);
 
     const balance = await this._wallet.getBalance();
@@ -262,7 +251,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     return balance.available;
   }
 
-  /** Full re-sync from the indexer now. */
   async resyncFromIndexer() {
     assert(this._wallet, 'Ark wallet not initialized');
     await this._wallet.restore();
@@ -403,8 +391,7 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       throw new Error(`Lightning amount must be between ${limits.receive.minSat} and ${limits.receive.maxSat} sats`);
     }
 
-    // The solver mints the invoice. It does not carry a payer-visible memo.
-    // `receive` pins amountOn 'take', so `give` is what the payer sends and the difference is the fee.
+    // `receive` pins amountOn 'take', so `give` includes the solver fee.
     const request = await this._lightning.receive({ via: 'lightning', amount: BigInt(amountSats) });
     const credited = BigInt(amountSats);
     const asked = request.give.amount;

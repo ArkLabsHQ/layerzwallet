@@ -8,12 +8,10 @@ type StoredTapLeaf = { cb: string; s: string };
 
 type StoredAsset = { assetId: string; amount: string | number | bigint };
 
-/** JSON-safe vtxo row persisted in app storage (matches @arkade-os/sdk repository shape). */
 export type StoredVtxo = Omit<ExtendedVirtualCoin, 'createdAt' | 'tapTree' | 'forfeitTapLeafScript' | 'intentTapLeafScript' | 'proofTapLeafScript' | 'extraWitness' | 'assets'> & {
   createdAt: string | number;
   tapTree: string;
   forfeitTapLeafScript: StoredTapLeaf;
-  /** Present on rows written by SDK 0.5. Older rows only have `intentTapLeafScript`. */
   proofTapLeafScript?: StoredTapLeaf;
   intentTapLeafScript: StoredTapLeaf;
   extraWitness?: string[];

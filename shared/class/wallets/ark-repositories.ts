@@ -40,13 +40,7 @@ type SwapBlob = {
 
 const EMPTY_SWAP_BLOB = (): SwapBlob => ({ swaps: [], rfq: [], records: [], scanned: [], markets: {} });
 
-/**
- * One Ark account on one operator, stored in the app's key-value storage.
- *
- * The prefix stays `ark-sdk-v2` on purpose: SDK 0.5 did not get a new database.
- * Existing virtual outputs, history, and HTLC contract rows are read in place.
- * Writes are serialized because every repository here is a read-modify-write of one JSON value.
- */
+/** `ark-sdk-v2` keys are the 0.4 rows. SDK 0.5 reads them in place. */
 export class NamespacedStorage {
   private readonly namespace: string;
   private queue: Promise<unknown> = Promise.resolve();
@@ -64,7 +58,6 @@ export class NamespacedStorage {
     return `${this.namespace}:${suffix}`;
   }
 
-  /** Run `operation` after every earlier read-modify-write on this namespace. */
   exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.queue.then(operation, operation);
     this.queue = run.then(
@@ -165,10 +158,6 @@ const compareScriptCursors = (a: ScriptVtxoCursor, b: ScriptVtxoCursor): number 
 
 const txKey = (tx: ArkTransaction): string => `${tx.key.boardingTxid}:${tx.key.commitmentTxid}:${tx.key.arkTxid}`;
 
-/**
- * SDK 0.5 wallet repository over the existing per-address JSON blobs.
- * `version` is 2 because reads are paged. The bytes on disk are the 0.4 blobs.
- */
 export class LayerzWalletRepository implements WalletRepository {
   readonly version = 2 as const;
   readonly atomicWalletState: AtomicWalletState;
@@ -308,9 +297,7 @@ export class LayerzWalletRepository implements WalletRepository {
     });
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    // The app owns the underlying storage.
-  }
+  async [Symbol.asyncDispose](): Promise<void> {}
 
   private async addresses(): Promise<string[]> {
     return this.storage.readJson<string[]>('wallet:addresses', []);
@@ -354,10 +341,6 @@ function filterMatchesNothing(filter?: ContractFilter): boolean {
   return [filter?.script, filter?.state, filter?.type, filter?.watch, filter?.scope].some((value) => Array.isArray(value) && value.length === 0);
 }
 
-/**
- * SDK 0.5 contract repository. `version` is 4 (paged reads, `watch`, `scope`).
- * A missing `watch` still means `watched`, so a 0.4 HTLC row stays visible and can be swept.
- */
 export class LayerzContractRepository implements ContractRepository {
   readonly version = 4 as const;
 
@@ -402,9 +385,7 @@ export class LayerzContractRepository implements ContractRepository {
     });
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    // The app owns the underlying storage.
-  }
+  async [Symbol.asyncDispose](): Promise<void> {}
 
   private async readContracts(): Promise<Contract[]> {
     const parsed = await this.storage.readJson<Contract[]>('contracts', []);
@@ -431,11 +412,7 @@ function claimedFunding(record: SwapRecord): SwapRecord | undefined {
   return undefined;
 }
 
-/**
- * `@arkade-os/swap` repository, version 6, in the same key-value storage as the wallet.
- * Boltz swap rows are a different protocol and are not copied here. Their coins are swept
- * from the HTLC contracts, not replayed as Intents.
- */
+/** Boltz rows are not copied. Their coins are swept off the HTLC contracts. */
 export class LayerzAssetSwapRepository implements AssetSwapRepository {
   readonly version = 6 as const;
 
@@ -571,9 +548,7 @@ export class LayerzAssetSwapRepository implements AssetSwapRepository {
     });
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    // Disposing the client must not delete swap records.
-  }
+  async [Symbol.asyncDispose](): Promise<void> {}
 
   private async read(): Promise<SwapBlob> {
     const parsed = await this.storage.readJson<Partial<SwapBlob>>('intents:v6', EMPTY_SWAP_BLOB());

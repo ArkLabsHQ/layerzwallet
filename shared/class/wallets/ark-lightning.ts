@@ -1,20 +1,6 @@
 /**
- * Solver card shipped with the build, the same way Arkade Wallet does it
- * (`src/lib/swapMarkets.ts`, `src/lib/beta-solver.card.json`).
- *
- * The Arkade Labs Lightning solver is not in the public registry, so without
- * this pin the Arkade ↔ Lightning corridor does not exist. The card carries its
- * own rendezvous (pubkey and Nostr relays); there is no URL to point at. It is
- * mainnet-only: the pubkey and relay are the production solver's.
- *
- * The card is the solver's own `cli card` output, signature included. Pinning
- * it is a trust decision. Arkade Wallet does not verify the signature itself.
- *
- * Later, bounds should come from `client.markets()` filtered to the pair
- * `arkade:bitcoin/slip44:0` <> `bolt11:bitcoin/slip44:0`, not from the first
- * market on this card. The wallet does not do that yet, so neither do we.
- *
- * Source: https://github.com/arkade-os/wallet/blob/master/src/lib/beta-solver.card.json
+ * Pinned like Arkade Wallet (`src/lib/beta-solver.card.json`): this solver is not in the
+ * registry. Later, read bounds from `client.markets()` for `arkade:bitcoin/slip44:0` <> `bolt11:bitcoin/slip44:0`.
  */
 export const ARK_LIGHTNING_SOLVER_CARD = {
   version: 0,
@@ -41,6 +27,5 @@ export const ARK_LIGHTNING_SOLVER_CARD = {
 
 const lightningMarket = ARK_LIGHTNING_SOLVER_CARD.markets[0];
 
-/** Card bounds, in sats. Receive uses the base leg; send uses the quote leg. They match on this card. */
 export const ARK_LIGHTNING_MIN_SATS = Number(lightningMarket.min_base_amount);
 export const ARK_LIGHTNING_MAX_SATS = Number(lightningMarket.max_base_amount);
