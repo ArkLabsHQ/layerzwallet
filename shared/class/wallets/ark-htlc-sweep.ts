@@ -26,10 +26,15 @@ export function unspentHtlcGroups(rows: readonly HtlcSweepRow[]): ExtendedVirtua
   return groups;
 }
 
-/** The refund leaf is shut until `refundLocktime`. That is a retry, not a failed migration. */
+/**
+ * The refund leaf is shut until `refundLocktime`. That is a retry, not a failed migration.
+ *
+ * SDK 0.5.21 throws a plain `Error` from `assertVhtlcSpendableNow` (no error code). The sentence is:
+ * `vhtlc ${script} cannot be spent yet: its refund path opens at ${matures}, now ${now}.`
+ */
 export function htlcSweepIsWaiting(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return message.includes('cannot be spent yet') || message.includes('refund path opens');
+  return message.includes('cannot be spent yet') && message.includes('refund path opens');
 }
 
 function asSats(value: number | bigint): bigint {
@@ -54,7 +59,7 @@ function feeInput(vtxo: ExtendedVirtualCoin): NormalizedExtendedVirtualCoin {
  * handler picks claim (when this wallet holds the preimage) or the sender refund.
  */
 export function htlcSweepOutput(address: string, inputs: readonly ExtendedVirtualCoin[], intentFee: IntentFeeConfig, dustAmount: bigint): { address: string; amount: bigint } | undefined {
-  const estimator = new Estimator(intentFee ?? {});
+  const estimator = new Estimator(intentFee);
   const script = hex.encode(ArkAddress.decode(address).pkScript);
   let amount = 0n;
   for (const input of inputs) {
@@ -137,6 +142,10 @@ export async function sweepStuckHtlcs(wallet: Wallet): Promise<HtlcSweepReport> 
 
   const address = await wallet.getAddress();
   const { fees } = await wallet.arkProvider.getInfo();
+  if (!fees?.intentFee) {
+    console.log('ARK HTLC sweep skipped: operator did not publish intent fees');
+    return { swept: 0, waiting: groups.length };
+  }
   let swept = 0;
   let waiting = 0;
 

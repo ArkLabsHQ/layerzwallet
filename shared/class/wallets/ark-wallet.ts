@@ -31,6 +31,7 @@ const HTLC_SWEEP_COOLDOWN_MS = 30_000;
 export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLightningWallet, InterfaceAccountBasedWallet, InterfaceCanHaveTokens {
   private _wallet: Wallet | undefined = undefined;
   private _lightning: SwapClient | undefined = undefined;
+  private _lightningLimits?: LightningPaymentLimitsResponse;
   private _arkServerUrl: string = 'https://mutinynet.arkade.sh';
   protected _accountNumber: number = 0;
   private _manager: VtxoManager | undefined = undefined;
@@ -80,6 +81,7 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     this._wallet = undefined;
     this._manager = undefined;
     this._lightning = undefined;
+    this._lightningLimits = undefined;
     this._namespace = undefined;
     try {
       await lightning?.[Symbol.asyncDispose]();
@@ -172,28 +174,44 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     await this._sweepStuckHtlcs(true);
   }
 
-  /** Mainnet Arkade only. The pinned solver card is a bitcoin card. */
+  /** Mainnet Arkade only. The preview solver card is a bitcoin card. */
   private _lightningEnabled(): boolean {
-    return this._arkServerUrl.includes('arkade.computer');
+    try {
+      return new URL(this._arkServerUrl).hostname === 'arkade.computer';
+    } catch {
+      return false;
+    }
   }
 
   private async _startLightning(storage: NamespacedStorage): Promise<void> {
-    if (!this._wallet || !this._lightningEnabled()) return;
+    const wallet = this._wallet;
+    if (!wallet || !this._lightningEnabled()) return;
 
     let client: SwapClient | undefined;
     try {
       client = createSwapClient({
-        wallet: this._wallet,
+        wallet,
         repository: new LayerzAssetSwapRepository(storage),
+        // Pinned like Arkade Wallet: the solver is not in the registry. See ark-lightning.ts.
         discovery: {
           localCards: [{ card: ARK_LIGHTNING_SOLVER_CARD, network: 'bitcoin' }],
         },
       });
-      await client.ready;
+      const bounds = { minSat: ARK_LIGHTNING_MIN_SATS, maxSat: ARK_LIGHTNING_MAX_SATS, maxZeroConfSat: 0 };
+      this._lightningLimits = { receive: bounds, send: { ...bounds } };
       this._lightning = client;
+      // Restore of in-flight swaps continues after init. A dead relay must not freeze the wallet.
+      void client.ready.catch((error) => {
+        globalThis.handleError?.(error, 'ark-wallet.ts');
+        console.log('ARK lightning restore error:', error);
+      });
     } catch (error) {
       globalThis.handleError?.(error, 'ark-wallet.ts');
       console.log('ARK lightning init error:', error);
+      if (this._lightning === client) {
+        this._lightning = undefined;
+        this._lightningLimits = undefined;
+      }
       await client?.[Symbol.asyncDispose]().catch((disposeError) => {
         console.log('ARK lightning dispose error:', disposeError);
       });
@@ -201,13 +219,15 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   }
 
   private async _sweepStuckHtlcs(force: boolean): Promise<void> {
-    if (!this._wallet || !this._namespace) return;
+    const wallet = this._wallet;
+    const namespace = this._namespace;
+    if (!wallet || !namespace) return;
     const now = Date.now();
     if (!force && now - this._lastHtlcSweep < HTLC_SWEEP_COOLDOWN_MS) return;
     this._lastHtlcSweep = now;
     try {
-      await attachLegacyBoltzPreimages(this._wallet, this._namespace);
-      await sweepStuckHtlcs(this._wallet);
+      await attachLegacyBoltzPreimages(wallet, namespace);
+      await sweepStuckHtlcs(wallet);
     } catch (error) {
       globalThis.handleError?.(error, 'ark-wallet.ts');
       console.log('ARK HTLC sweep error:', error);
@@ -363,11 +383,13 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
 
   async createLightningInvoice(amountSats: number, _memo: string): Promise<createLightningInvoiceResponse> {
     assert(this._lightning, 'Ark Lightning not initialized');
-    if (amountSats < ARK_LIGHTNING_MIN_SATS || amountSats > ARK_LIGHTNING_MAX_SATS) {
-      throw new Error(`Lightning amount must be between ${ARK_LIGHTNING_MIN_SATS} and ${ARK_LIGHTNING_MAX_SATS} sats`);
+    const limits = await this.fetchLightningLimits();
+    if (amountSats < limits.receive.minSat || amountSats > limits.receive.maxSat) {
+      throw new Error(`Lightning amount must be between ${limits.receive.minSat} and ${limits.receive.maxSat} sats`);
     }
 
     // The solver mints the invoice. It does not carry a payer-visible memo.
+    // `receive` pins amountOn 'take', so `give` is what the payer sends and the difference is the fee.
     const request = await this._lightning.receive({ via: 'lightning', amount: BigInt(amountSats) });
     const credited = BigInt(amountSats);
     const asked = request.give.amount;
@@ -380,8 +402,8 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   }
 
   fetchLightningLimits(): Promise<LightningPaymentLimitsResponse> {
-    const limits = { minSat: ARK_LIGHTNING_MIN_SATS, maxSat: ARK_LIGHTNING_MAX_SATS, maxZeroConfSat: 0 };
-    return Promise.resolve({ receive: limits, send: { ...limits } });
+    assert(this._lightningLimits, 'Ark Lightning not initialized');
+    return Promise.resolve(this._lightningLimits);
   }
 
   async isInvoicePaid(invoice: string): Promise<boolean> {
