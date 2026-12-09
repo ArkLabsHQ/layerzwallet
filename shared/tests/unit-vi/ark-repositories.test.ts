@@ -1,10 +1,10 @@
 import assert from 'assert';
 import { test } from 'vitest';
-import type { Contract, ExtendedVirtualCoin } from '@arkade-os/sdk';
+import { VHTLCContractHandler, type Contract, type ExtendedVirtualCoin } from '@arkade-os/sdk';
 import type { SwapRecord } from '@arkade-os/swap';
 
 import { LayerzAssetSwapRepository, LayerzContractRepository, LayerzWalletRepository, NamespacedStorage } from '../../class/wallets/ark-repositories';
-import { htlcSweepIsWaiting, isHtlcContractType, preimagesFromLegacyBoltzSwaps, unspentHtlcGroups } from '../../class/wallets/ark-htlc-sweep';
+import { htlcSweepIsWaiting, htlcSweepOutput, isHtlcContractType, preimagesFromLegacyBoltzSwaps, unspentHtlcGroups } from '../../class/wallets/ark-htlc-sweep';
 import { IStorage } from '../../types/IStorage';
 
 const memoryStorage = (): IStorage => {
@@ -137,4 +137,23 @@ test('HTLC sweep selects unspent vhtlc outputs and retries a shut refund path', 
   assert.strictEqual(groups[0][0].txid, 'aa');
   assert.strictEqual(htlcSweepIsWaiting(new Error('vhtlc ab cannot be spent yet: its refund path opens at block 10, now 1')), true);
   assert.strictEqual(htlcSweepIsWaiting(new Error('operator rejected the input')), false);
+});
+
+test('an immature VHTLC refund is the SDK wait error, and a zero fee quotes the inputs', () => {
+  const contract: Contract = {
+    type: 'vhtlc',
+    script: 'aa',
+    address: 'ark1',
+    state: 'active',
+    createdAt: 1,
+    params: { refundLocktime: '1893456000' },
+  };
+  assert.throws(
+    () => VHTLCContractHandler.assertSpendableNow(undefined as never, contract, { collaborative: true, role: 'sender', currentTime: Date.UTC(2026, 11, 9) }),
+    (error: Error) => htlcSweepIsWaiting(error)
+  );
+
+  const address = 'ark1qzpq904am6clw3pgqwyh4p02708fy4xs0hcpwt7rwfdttuxsjameenv62wewa6m5ygrjd3aq5h0sknehxs94fmp0wxt7c2trh95hz250tgg544';
+  assert.strictEqual(htlcSweepOutput(address, [vtxo('aa', 5000)], {}, 330n)?.amount, 5000n);
+  assert.strictEqual(htlcSweepOutput(address, [vtxo('aa', 100)], {}, 330n), undefined);
 });

@@ -277,6 +277,7 @@ export const clearWalletCache = () => {
   (Object.keys(cachedWallets) as TSupportedLazyInitWalletNetworks[]).forEach((network) => {
     Object.values(cachedWallets[network]).forEach((wallet) => {
       // Spark and Stacks extend ArkWallet and do not hold an Ark SDK wallet.
+      // A subclass that does has to dispose that wallet itself.
       if (wallet.constructor === ArkWallet) void wallet.dispose();
     });
     cachedWallets[network] = {};

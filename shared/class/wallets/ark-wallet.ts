@@ -40,6 +40,8 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   _lastTokensFetch: number = 0;
   private _lastHtlcSweep = 0;
   private _namespace?: NamespacedStorage;
+  /** In-flight HTLC sweep. dispose() waits for it so it cannot settle a wallet it is tearing down. */
+  private _sweeping?: Promise<void>;
   private _disposePromise?: Promise<void>;
 
   /** In-flight SDK wallets, so a new init waits out the previous settle poll. */
@@ -57,9 +59,9 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   /** Stop the settle poll and the swap client. Safe before init and safe to call twice. */
   dispose(): Promise<void> {
     if (this._disposePromise) return this._disposePromise;
-    if (!this._wallet && !this._lightning) return Promise.resolve();
+    if (!this._wallet && !this._lightning && !this._sweeping) return Promise.resolve();
 
-    const job = this._disposeBody();
+    const job = this._disposeAfterSweep();
     this._disposePromise = job;
     ArkWallet._inflightDisposes.add(job);
     void job.finally(() => {
@@ -73,6 +75,12 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     while (ArkWallet._inflightDisposes.size > 0) {
       await Promise.allSettled([...ArkWallet._inflightDisposes]);
     }
+  }
+
+  private async _disposeAfterSweep(): Promise<void> {
+    const sweeping = this._sweeping;
+    if (sweeping) await sweeping;
+    await this._disposeBody();
   }
 
   private async _disposeBody(): Promise<void> {
@@ -218,20 +226,27 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
     }
   }
 
-  private async _sweepStuckHtlcs(force: boolean): Promise<void> {
+  private _sweepStuckHtlcs(force: boolean): Promise<void> {
     const wallet = this._wallet;
     const namespace = this._namespace;
-    if (!wallet || !namespace) return;
-    const now = Date.now();
-    if (!force && now - this._lastHtlcSweep < HTLC_SWEEP_COOLDOWN_MS) return;
-    this._lastHtlcSweep = now;
-    try {
-      await attachLegacyBoltzPreimages(wallet, namespace);
-      await sweepStuckHtlcs(wallet);
-    } catch (error) {
-      globalThis.handleError?.(error, 'ark-wallet.ts');
-      console.log('ARK HTLC sweep error:', error);
-    }
+    if (!wallet || !namespace) return Promise.resolve();
+    if (!force && Date.now() - this._lastHtlcSweep < HTLC_SWEEP_COOLDOWN_MS) return Promise.resolve();
+    this._lastHtlcSweep = Date.now();
+
+    const job = (async () => {
+      try {
+        await attachLegacyBoltzPreimages(wallet, namespace);
+        await sweepStuckHtlcs(wallet);
+      } catch (error) {
+        globalThis.handleError?.(error, 'ark-wallet.ts');
+        console.log('ARK HTLC sweep error:', error);
+      }
+    })();
+    this._sweeping = job;
+    void job.finally(() => {
+      if (this._sweeping === job) this._sweeping = undefined;
+    });
+    return job;
   }
 
   async getOffchainBalance() {
