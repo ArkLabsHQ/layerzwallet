@@ -20,7 +20,6 @@ function unspentHtlcGroups(rows: readonly HtlcSweepRow[]): ExtendedVirtualCoin[]
   return groups;
 }
 
-/** `assertVhtlcSpendableNow` throws a plain Error; both phrases are in that sentence. */
 export function htlcSweepIsWaiting(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return message.includes('cannot be spent yet') && message.includes('refund path opens');

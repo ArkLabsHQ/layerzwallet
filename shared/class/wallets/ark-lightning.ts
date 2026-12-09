@@ -1,8 +1,3 @@
-/**
- * Pinned like Arkade Wallet (`src/lib/beta-solver.card.json`): this solver is not in the
- * registry. Advertised fee and bounds are not the quote; the RFQ is.
- * Later, read bounds from `client.markets()` for `arkade:bitcoin/slip44:0` <> `bolt11:bitcoin/slip44:0`.
- */
 export const ARKADE_LIGHTNING_SOLVER_CARD = {
   version: 0,
   name: 'beta-solver',

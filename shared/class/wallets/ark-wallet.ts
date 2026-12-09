@@ -24,7 +24,6 @@ import { ARKADE_LIGHTNING_MAX_SATS, ARKADE_LIGHTNING_MIN_SATS, ARKADE_LIGHTNING_
 
 const bip32 = BIP32Factory(ecc);
 
-/** Written only after restore() succeeds. A failed upgrade retries on the next boot. */
 const SDK05_MIGRATION_FLAG = 'migration:sdk05';
 const HTLC_SWEEP_COOLDOWN_MS = 30_000;
 
@@ -40,11 +39,9 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   _lastTokensFetch: number = 0;
   private _lastHtlcSweep = 0;
   private _namespace?: NamespacedStorage;
-  /** In-flight HTLC sweep. dispose() waits for it so it cannot settle a wallet it is tearing down. */
   private _sweeping?: Promise<void>;
   private _disposePromise?: Promise<void>;
 
-  /** In-flight SDK wallets, so a new init waits out the previous settle poll. */
   private static _inflightDisposes = new Set<Promise<void>>();
 
   setAccountNumber(value: number) {
@@ -77,8 +74,7 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
   }
 
   private async _disposeAfterSweep(): Promise<void> {
-    const sweeping = this._sweeping;
-    if (sweeping) await sweeping;
+    while (this._sweeping) await this._sweeping;
     await this._disposeBody();
   }
 
@@ -135,7 +131,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       },
       arkProvider: new ExpoArkProvider(this._arkServerUrl),
       indexerProvider: new ExpoIndexerProvider(this._arkServerUrl),
-      // The settle poll renews expiring outputs and migrates a deprecated signer while this process is alive.
       settlementConfig: {
         vtxoThreshold: 3 * 24 * 60 * 60,
         deprecatedSignerMigration: true,
@@ -199,7 +194,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       const bounds = { minSat: ARKADE_LIGHTNING_MIN_SATS, maxSat: ARKADE_LIGHTNING_MAX_SATS, maxZeroConfSat: 0 };
       this._lightningLimits = { receive: bounds, send: { ...bounds } };
       this._lightning = client;
-      // Restore of in-flight swaps continues after init. A dead relay must not freeze the wallet.
       void client.ready.catch((error) => {
         globalThis.handleError?.(error, 'ark-wallet.ts');
         console.log('ARK lightning restore error:', error);
@@ -391,7 +385,6 @@ export class ArkWallet extends AbstractHDElectrumWallet implements InterfaceLigh
       throw new Error(`Lightning amount must be between ${limits.receive.minSat} and ${limits.receive.maxSat} sats`);
     }
 
-    // `receive` pins amountOn 'take', so `give` includes the solver fee.
     const request = await this._lightning.receive({ via: 'lightning', amount: BigInt(amountSats) });
     const credited = BigInt(amountSats);
     const asked = request.give.amount;

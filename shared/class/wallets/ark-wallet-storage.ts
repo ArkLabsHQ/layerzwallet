@@ -52,7 +52,6 @@ const deserializeAsset = (a: StoredAsset) => {
   };
 };
 
-/** SDK 0.5 signs proofs with `proofTapLeafScript`. Rows from 0.4 only stored `intentTapLeafScript`. */
 const proofLeafOf = (coin: { proofTapLeafScript?: TapLeafTuple; intentTapLeafScript?: TapLeafTuple; forfeitTapLeafScript: TapLeafTuple }): TapLeafTuple =>
   coin.proofTapLeafScript ?? coin.intentTapLeafScript ?? coin.forfeitTapLeafScript;
 
@@ -118,7 +117,6 @@ export const deserializeTransaction = (o: ArkTransaction & { assets?: StoredAsse
   assets: o.assets?.map(deserializeAsset),
 });
 
-/** Coerce legacy plain-JSON Uint8Array (numeric-key object) into bytes. */
 export const coerceUint8Array = (value: unknown): Uint8Array | undefined => {
   if (value instanceof Uint8Array) return value;
   if (typeof value === 'string') {
@@ -143,10 +141,6 @@ export const coerceUint8Array = (value: unknown): Uint8Array | undefined => {
 const isStoredTapLeaf = (value: unknown): value is StoredTapLeaf =>
   !!value && typeof value === 'object' && typeof (value as StoredTapLeaf).cb === 'string' && typeof (value as StoredTapLeaf).s === 'string';
 
-/**
- * Best-effort conversion of pre-fix persisted vtxo rows (plain JSON) into the stored
- * shape the SDK deserializer expects. Returns undefined when the row is too corrupt.
- */
 export const coerceStoredVtxo = (raw: unknown): StoredVtxo | undefined => {
   if (!raw || typeof raw !== 'object') return undefined;
   const row = raw as Record<string, unknown>;
@@ -157,7 +151,6 @@ export const coerceStoredVtxo = (raw: unknown): StoredVtxo | undefined => {
   let forfeit = row.forfeitTapLeafScript;
   let intent = row.intentTapLeafScript;
 
-  // Legacy codec tagged tap leaf script bytes but left control block as a plain object
   if (Array.isArray(forfeit) && forfeit.length === 2) {
     const scriptBytes = coerceUint8Array(forfeit[1]);
     const cb = forfeit[0];

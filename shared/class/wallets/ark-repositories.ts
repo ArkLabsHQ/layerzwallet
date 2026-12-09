@@ -40,7 +40,6 @@ type SwapBlob = {
 
 const EMPTY_SWAP_BLOB = (): SwapBlob => ({ swaps: [], rfq: [], records: [], scanned: [], markets: {} });
 
-/** `ark-sdk-v2` keys are the 0.4 rows. SDK 0.5 reads them in place. */
 export class NamespacedStorage {
   private readonly namespace: string;
   private queue: Promise<unknown> = Promise.resolve();
@@ -322,7 +321,6 @@ function pageOutpoints<Item extends Outpoint>(rows: Item[], page: PageRequest<Ou
 type ContractScope = 'offchain' | 'onchain' | 'both';
 type ContractWatch = 'watched' | 'awaiting-funds' | 'retained';
 
-/** Rows written before `watch` existed are watched. Boarding is the only built-in type whose default scope is onchain. */
 function watchOf(contract: Contract): ContractWatch {
   return contract.watch ?? 'watched';
 }
@@ -412,7 +410,6 @@ function claimedFunding(record: SwapRecord): SwapRecord | undefined {
   return undefined;
 }
 
-/** Boltz rows are not copied. Their coins are swept off the HTLC contracts. */
 export class LayerzAssetSwapRepository implements AssetSwapRepository {
   readonly version = 6 as const;
 
