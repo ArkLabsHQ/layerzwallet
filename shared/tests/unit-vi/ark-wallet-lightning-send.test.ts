@@ -457,6 +457,7 @@ test('send limits: the card on mainnet, the resolved bolt11 market on mutinynet,
   client.markets.mockRejectedValue(new Error('registry down'));
   assert.deepStrictEqual((await mutinynet.fetchLightningLimits()).send, { minSat: 335, maxSat: 400_000, maxZeroConfSat: 0 });
 
-  // receive limits are untouched until step 3
+  // this wallet stub has no Arkade address, so the LNURL receiver can't be read: the receive
+  // limits fall back to the defaults (ark-wallet-lightning-receive.test.ts covers the server path)
   assert.deepStrictEqual((await mutinynet.fetchLightningLimits()).receive, { minSat: 333, maxSat: 100000000, maxZeroConfSat: 0 });
 });

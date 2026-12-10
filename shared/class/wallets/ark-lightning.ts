@@ -78,7 +78,8 @@ const INVOICE_NETWORKS: Record<ArkadeLightningNetwork, { prefix: string; label: 
 /** Longest first, so `lnbcrt` is not read as `lnbc` and `lntbs` not as `lntb`. */
 const INVOICE_PREFIX = /^ln(bcrt|tbs|tb|bc|sb)\d*[munp]?1/;
 
-export type CheckedInvoice = { invoice: string; sats: number; paymentHash: string };
+/** `invoice` is lowercase, without a `lightning:` prefix; `expiresAt` is Unix seconds. */
+export type CheckedInvoice = { invoice: string; sats: number; paymentHash: string; expiresAt: number };
 
 /**
  * The refusals that need no solver: a payable, unexpired, amount-bearing BOLT11 for this
@@ -108,7 +109,7 @@ export function checkInvoice(raw: string, network: ArkadeLightningNetwork, nowSe
   const expiresAt = decoded.timeExpireDate ?? (decoded.timestamp ?? 0) + 3600;
   if (expiresAt <= nowSeconds) throw new Error('This invoice has expired');
 
-  return { invoice, sats: Math.ceil(msat / 1000), paymentHash };
+  return { invoice, sats: Math.ceil(msat / 1000), paymentHash, expiresAt };
 }
 
 /** The fee ceiling for `maxFeePercentage` of the amount: rounded up, at least 1 sat. */

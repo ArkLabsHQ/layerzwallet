@@ -181,7 +181,8 @@ Each Layer2 follows a specific pattern:
 - Balance is `available + recoverable`; boarding is excluded
 - Network endpoints come from `ARKADE_NETWORK_CONFIG` (mainnet `arkade.computer`, mutinynet), never URL sniffing
 - Two implementations: mainnet (arkade.computer) and testnet (mutinynet)
-- Lightning on Ark is temporarily unavailable until steps 3-4 of the 0.5 migration (LNURL receive / Arkade swap send); the wallet methods throw a clear message and `allowLightning()` is false
+- Lightning send goes through `@arkade-os/swap` (Arkade's solver); receive through an Arkade LNURL server (`@arkade-os/lnurl-client`: `lnurl.arkade.sh`, `lnurl.mutinynet.arkade.sh`), whose solver pays a covenant bound to the wallet's Arkade address, so funds land as VTXOs even while the app is closed. The receiver is claimed nameless on first receive, never in `init()`; issued invoices live under `lnurl:v1:invoices` in the wallet namespace (`ark-lnurl-receive.ts`)
+- The extension background calls `setArkadeLightningEnabled(false)`: only the popup runs the swap client or talks to the LNURL server
 
 **Spark (Account-based, Lightning-capable, Token-capable)**
 - Extends `ArkWallet` architecture

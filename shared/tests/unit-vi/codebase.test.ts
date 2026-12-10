@@ -19,6 +19,7 @@ const SYNCED_DEPENDENCIES = [
   '@buildonspark/spark-sdk',
   '@arkade-os/sdk',
   '@arkade-os/swap', // pins @arkade-os/sdk exactly
+  '@arkade-os/lnurl-client', // peer @arkade-os/sdk >=0.5.0-rc.0, resolved to ours
   '@breeztech/breez-sdk-liquid', // @breeztech/breez-sdk-liquid-react-native is mobile-only
   '@flashnet/sdk',
   'bitcoinjs-lib',

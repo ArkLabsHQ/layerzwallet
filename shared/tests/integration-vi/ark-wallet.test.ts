@@ -56,28 +56,6 @@ test('ark mainnet can check balance', async (context) => {
   assert.ok(offchainBalance >= 6, `only have ${offchainBalance}`);
 });
 
-// muted because there is no actual data in mock storage after our storage migration
-test.skip('ark mainnet can check if our invoice is paid', async (context) => {
-  if (!process.env.TEST_MNEMONIC) {
-    console.warn('TEST_MNEMONIC not set, skipping');
-    context.skip();
-    return;
-  }
-
-  const w = new ArkWallet();
-  w.setSecret(process.env.TEST_MNEMONIC);
-  w.setArkadeNetwork(NETWORK_ARK);
-  await w.init(storageMock);
-
-  // TODO: put data in storage
-
-  const isPaid = await w.isInvoicePaid(
-    'lnbc5u1p5ddkvzpp5edvmfczyxgd0j2t4xkg7raye4l5c0cfknya3jtmpsuy0hvvzm8dsdqsgaf57nfqfaxy7nz0cqz95xqyp2xqsp5farygz7rdact335vzuvrfywz9rpnqp7pnlugf2dj3whxy70degeq9qxpqysgq6gpcaggx43hpyr7gr8wlh52q6qphntnpyuk9xx5c9mrhmlgh48c4dcyrn2ufmr6peux6ncr2ky2ftas2yav8l8e5zzrpgjj4zpg8fqqqqhpvp8'
-  );
-
-  assert.ok(isPaid);
-});
-
 test('ark mainnet switch accounts', async (context) => {
   if (!process.env.TEST_MNEMONIC) {
     console.warn('TEST_MNEMONIC not set, skipping');
@@ -106,7 +84,9 @@ test('ark mainnet switch accounts', async (context) => {
   assert.ok(receive0 === (await w.getOffchainReceiveAddress()));
 });
 
-test.skip('ark mainnet can create lightning invoice', async (context) => {
+// Claims (or adopts) this key's nameless receiver on lnurl.arkade.sh, a side effect on a real
+// server, so it is skipped by default: run it by hand with TEST_MNEMONIC (no funds needed).
+test.skip('ark mainnet can create a lightning invoice through the LNURL server', async (context) => {
   if (!process.env.TEST_MNEMONIC) {
     console.warn('TEST_MNEMONIC not set, skipping');
     context.skip();
@@ -116,13 +96,26 @@ test.skip('ark mainnet can create lightning invoice', async (context) => {
   const w = new ArkWallet();
   w.setSecret(process.env.TEST_MNEMONIC);
   w.setArkadeNetwork(NETWORK_ARK);
-
   await w.init(storageMock);
 
-  const offchainBalance = await w.getOffchainBalance();
-  console.log({ offchainBalance });
+  const { receive } = await w.fetchLightningLimits();
+  assert.ok(receive.minSat > 0 && receive.minSat <= receive.maxSat);
 
-  await w.createLightningInvoice(500, 'GSOM OLOLO');
+  const amount = Math.max(500, receive.minSat);
+  const { invoice, serviceFeeSat } = await w.createLightningInvoice(amount, 'ignored');
+  assert.ok(invoice.toLowerCase().startsWith('lnbc'), invoice);
+  assert.ok(serviceFeeSat >= 0 && serviceFeeSat < amount, `fee ${serviceFeeSat}`);
+  assert.strictEqual(await w.isInvoicePaid(invoice), false);
+
+  // a restart keeps the invoice: still unpaid, and paying it is refused as our own
+  const restarted = new ArkWallet();
+  restarted.setSecret(process.env.TEST_MNEMONIC);
+  restarted.setArkadeNetwork(NETWORK_ARK);
+  await restarted.init(storageMock);
+  assert.strictEqual(await restarted.isInvoicePaid(invoice), false);
+  await assert.rejects(restarted.payLightningInvoice(invoice), /created by this wallet/);
+  await w.dispose();
+  await restarted.dispose();
 });
 
 // Spends real sats: run by hand with TEST_MNEMONIC (a funded mainnet Arkade wallet) and

@@ -4,7 +4,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 
 import { LIGHTNING_SEND_UNAVAILABLE_MESSAGE } from '../../class/wallets/ark-lightning';
-import { ArkWallet, LIGHTNING_RECEIVE_UNAVAILABLE_MESSAGE } from '../../class/wallets/ark-wallet';
+import { ArkWallet } from '../../class/wallets/ark-wallet';
 import { IStorage } from '../../types/IStorage';
 
 // Boltz is gone; the SDK Wallet and the swap client are stubbed so init() and balance reads run
@@ -39,13 +39,13 @@ const walletStub = {
   assetManager: { getAssetDetails: vi.fn() },
 };
 
-test('receiving over Lightning still rejects with a clear message (step 3), before and after init', async () => {
+test('receive is back (step 3): it needs init(), then answers instead of throwing the migration message', async () => {
   const w = new ArkWallet();
-  const receiveUnavailable = (error: Error) => error.message === LIGHTNING_RECEIVE_UNAVAILABLE_MESSAGE;
+  const notInitialized = /Ark wallet not initialized/;
 
-  await assert.rejects(w.createLightningInvoice(1000, 'memo'), receiveUnavailable);
-  await assert.rejects(w.isInvoicePaid('lnbc1invoice'), receiveUnavailable);
-  await assert.rejects(w.isInvoicePaidByHash('a'.repeat(64)), receiveUnavailable);
+  await assert.rejects(w.createLightningInvoice(1000, 'memo'), notInitialized);
+  await assert.rejects(w.isInvoicePaid('lnbc1invoice'), notInitialized);
+  await assert.rejects(w.isInvoicePaidByHash('a'.repeat(64)), notInitialized);
   // no swap client before init(): sending is unavailable too
   await assert.rejects(w.payLightningInvoice('lnbc1invoice'), (error: Error) => error.message === LIGHTNING_SEND_UNAVAILABLE_MESSAGE);
   assert.strictEqual(w.allowLightning(), false);
@@ -60,8 +60,10 @@ test('receiving over Lightning still rejects with a clear message (step 3), befo
   w.setSecret(TEST_MNEMONIC);
   await w.init({ setItem: async () => {}, getItem: async () => undefined } as unknown as IStorage);
   assert.strictEqual(w.allowLightning(), true);
-  await assert.rejects(w.createLightningInvoice(1000, 'memo'), receiveUnavailable);
-  await assert.rejects(w.isInvoicePaidByHash('a'.repeat(64)), receiveUnavailable);
+  // an invoice this wallet never issued: not paid, and no server is asked (createLightningInvoice
+  // and the paid checks against a faked server are in ark-wallet-lightning-receive.test.ts)
+  assert.strictEqual(await w.isInvoicePaid('lnbc1invoice'), false);
+  assert.strictEqual(await w.isInvoicePaidByHash('a'.repeat(64)), false);
 });
 
 test('init and a balance read leave stored Boltz swap rows byte-identical', async () => {
