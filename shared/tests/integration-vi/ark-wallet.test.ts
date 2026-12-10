@@ -125,9 +125,11 @@ test.skip('ark mainnet can create lightning invoice', async (context) => {
   await w.createLightningInvoice(500, 'GSOM OLOLO');
 });
 
+// Spends real sats: run by hand with TEST_MNEMONIC (a funded mainnet Arkade wallet) and
+// TEST_LN_INVOICE (a fresh BOLT11 of at least 335 sats, the beta-solver card's minimum).
 test.skip('ark mainnet can pay lightning invoice', async (context) => {
-  if (!process.env.TEST_MNEMONIC) {
-    console.warn('TEST_MNEMONIC not set, skipping');
+  if (!process.env.TEST_MNEMONIC || !process.env.TEST_LN_INVOICE) {
+    console.warn('TEST_MNEMONIC or TEST_LN_INVOICE not set, skipping');
     context.skip();
     return;
   }
@@ -136,12 +138,10 @@ test.skip('ark mainnet can pay lightning invoice', async (context) => {
   w.setSecret(process.env.TEST_MNEMONIC);
   w.setArkadeNetwork(NETWORK_ARK);
   await w.init(storageMock);
-
-  const offchainBalance = await w.getOffchainBalance();
-  console.log({ offchainBalance });
-
-  const result = await w.payLightningInvoice(
-    'lnbc19u1p5dd0qvpp5sc5nasn5us76usdaru40c0v8lztnddps9zh2dw0xmr378mag978sdqdveex7mfqv9exkcqzysxqyz5vqsp5rththnuptxdqyne9d4jt0lz037xhy9g8mrmuzy2w70dexryztljs9qxpqysgqw7t08t0csjrenxktlr8hmt6yyydhgczwz8wuyy74p39zx57fl3zkh2mza7updd8jfxpgcx5qdyacxt2znz2yq3rvgs7r9krfa8rf54gq8x8qpe'
-  );
-  assert.ok(result);
+  try {
+    console.log({ offchainBalance: await w.getOffchainBalance(), limits: (await w.fetchLightningLimits()).send });
+    assert.strictEqual(await w.payLightningInvoice(process.env.TEST_LN_INVOICE), true);
+  } finally {
+    await w.dispose();
+  }
 });

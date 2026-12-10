@@ -31,6 +31,7 @@ export default defineConfig({
       }, {
         '@shared': resolve(__dirname, '../shared'), // Add @shared alias
         '@arkade-os/sdk/adapters/expo': require.resolve('@arkade-os/sdk/adapters/expo'),
+        '@arkade-os/swap/advanced': require.resolve('@arkade-os/swap/advanced'),
       });
 
       // console.log(ret);

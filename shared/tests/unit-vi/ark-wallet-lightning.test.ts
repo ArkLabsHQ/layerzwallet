@@ -3,11 +3,13 @@ import { test, vi } from 'vitest';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 
-import { ArkWallet } from '../../class/wallets/ark-wallet';
+import { LIGHTNING_SEND_UNAVAILABLE_MESSAGE } from '../../class/wallets/ark-lightning';
+import { ArkWallet, LIGHTNING_RECEIVE_UNAVAILABLE_MESSAGE } from '../../class/wallets/ark-wallet';
 import { IStorage } from '../../types/IStorage';
 
-// Boltz is gone; the SDK Wallet is stubbed so init() and balance reads run without a server.
-const { walletCreateMock } = vi.hoisted(() => ({ walletCreateMock: vi.fn() }));
+// Boltz is gone; the SDK Wallet and the swap client are stubbed so init() and balance reads run
+// without a server or a solver.
+const { walletCreateMock, createSwapClientMock } = vi.hoisted(() => ({ walletCreateMock: vi.fn(), createSwapClientMock: vi.fn() }));
 
 vi.mock('@arkade-os/sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@arkade-os/sdk')>();
@@ -18,6 +20,13 @@ vi.mock('@arkade-os/sdk', async (importOriginal) => {
     },
   };
 });
+
+vi.mock('@arkade-os/swap', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@arkade-os/swap')>();
+  return { ...actual, createSwapClient: createSwapClientMock };
+});
+
+const swapClientStub = () => ({ ready: Promise.resolve(), [Symbol.asyncDispose]: vi.fn().mockResolvedValue(undefined) });
 
 const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
@@ -30,25 +39,34 @@ const walletStub = {
   assetManager: { getAssetDetails: vi.fn() },
 };
 
-test('ark lightning methods reject with a clear message while Boltz is removed', async () => {
+test('receiving over Lightning still rejects with a clear message (step 3), before and after init', async () => {
   const w = new ArkWallet();
-  const message = /temporarily unavailable/;
+  const receiveUnavailable = (error: Error) => error.message === LIGHTNING_RECEIVE_UNAVAILABLE_MESSAGE;
 
-  await assert.rejects(w.createLightningInvoice(1000, 'memo'), message);
-  await assert.rejects(w.payLightningInvoice('lnbc1invoice'), message);
-  await assert.rejects(w.isInvoicePaid('lnbc1invoice'), message);
-  await assert.rejects(w.isInvoicePaidByHash('a'.repeat(64)), message);
-
+  await assert.rejects(w.createLightningInvoice(1000, 'memo'), receiveUnavailable);
+  await assert.rejects(w.isInvoicePaid('lnbc1invoice'), receiveUnavailable);
+  await assert.rejects(w.isInvoicePaidByHash('a'.repeat(64)), receiveUnavailable);
+  // no swap client before init(): sending is unavailable too
+  await assert.rejects(w.payLightningInvoice('lnbc1invoice'), (error: Error) => error.message === LIGHTNING_SEND_UNAVAILABLE_MESSAGE);
   assert.strictEqual(w.allowLightning(), false);
 
-  // limits stay readable so the Lightning screens keep rendering until steps 3-4
+  // limits stay readable, and never throw, so the Lightning screens keep rendering
   const limits = await w.fetchLightningLimits();
   assert.ok(limits.send.minSat > 0);
   assert.ok(limits.receive.minSat > 0);
+
+  walletCreateMock.mockResolvedValue(walletStub);
+  createSwapClientMock.mockReturnValue(swapClientStub());
+  w.setSecret(TEST_MNEMONIC);
+  await w.init({ setItem: async () => {}, getItem: async () => undefined } as unknown as IStorage);
+  assert.strictEqual(w.allowLightning(), true);
+  await assert.rejects(w.createLightningInvoice(1000, 'memo'), receiveUnavailable);
+  await assert.rejects(w.isInvoicePaidByHash('a'.repeat(64)), receiveUnavailable);
 });
 
 test('init and a balance read leave stored Boltz swap rows byte-identical', async () => {
   walletCreateMock.mockResolvedValue(walletStub);
+  createSwapClientMock.mockReturnValue(swapClientStub());
 
   // same namespace ArkWallet derives for the default server and account 0
   const namespace = `ark-sdk-v2:${bytesToHex(sha256('https://mutinynet.arkade.sh')).slice(0, 16)}:account_0`;
@@ -93,6 +111,7 @@ test('getOffchainBalance returns available + recoverable, not available alone (d
     getBalance: vi.fn().mockResolvedValue({ available: 40, recoverable: 2, assets: [] }),
   });
 
+  createSwapClientMock.mockReturnValue(swapClientStub());
   const cache: Record<string, string> = {};
   const storage: IStorage = {
     async setItem(key: string, value: string) {
