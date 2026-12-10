@@ -4,7 +4,7 @@ import { ArkTransaction, TxType } from '@arkade-os/sdk';
 import type { ExtendedVirtualCoin } from '@arkade-os/sdk';
 
 import { ArkWallet } from '../../class/wallets/ark-wallet';
-import { deserializeVtxo, parseStoredVtxoList, serializeVtxo, stringifyVtxoList } from '../../class/wallets/ark-wallet-storage';
+import { deserializeUtxo, deserializeVtxo, parseStoredVtxoList, serializeUtxo, serializeVtxo, stringifyVtxoList } from '../../class/wallets/ark-wallet-storage';
 import { IStorage } from '../../types/IStorage';
 import { NETWORK_ARK } from '../../types/networks';
 import { DeepPartial } from '../../class/wallets/types';
@@ -113,6 +113,21 @@ test('a 0.4 intentTapLeafScript row is read back as proofTapLeafScript', () => {
   assert.strictEqual(parsed[0].isSwept, false);
   assert.ok(!('virtualStatus' in parsed[0]));
   assert.ok(!('intentTapLeafScript' in parsed[0]));
+});
+
+test('a coin without a proof leaf is refused, not stored with its forfeit leaf', () => {
+  const coin = minimalVtxo({ assets: undefined, proofTapLeafScript: undefined });
+  assert.throws(() => serializeVtxo(coin), /has no proof leaf/);
+  assert.throws(() => serializeUtxo(coin), /has no proof leaf/);
+  assert.throws(() => stringifyVtxoList([coin]), /has no proof leaf/);
+});
+
+test('a coin that sets intentTapLeafScript is stored with that leaf, as the SDK signs with it', () => {
+  const intent = minimalTapLeaf();
+  intent[1] = new Uint8Array([0x52]);
+  const coin = minimalVtxo({ assets: undefined, intentTapLeafScript: intent });
+  assert.deepEqual(Array.from(deserializeVtxo(serializeVtxo(coin)).proofTapLeafScript[1]), [0x52]);
+  assert.deepEqual(Array.from(deserializeUtxo(serializeUtxo(coin)).proofTapLeafScript[1]), [0x52]);
 });
 
 test('a 0.4 virtualStatus swept row keeps its swept fact', () => {

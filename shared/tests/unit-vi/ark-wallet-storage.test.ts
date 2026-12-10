@@ -349,3 +349,17 @@ test('a stored VTXO round-trips its flat 0.5 fields through the repository', asy
   assert.strictEqual(rows.items[0].isUnrolled, false);
   assert.ok(cache[`${namespace}:wallet:vtxos:${address}`]);
 });
+
+test('operatorKeyTweaks is not persisted, so the SDK re-derives it from the contract (sdk >= 0.5.21)', async () => {
+  const { walletRepo, cache, namespace } = await makeHarness();
+  const address = 'ark1tweaked';
+  const tweaks = [new Uint8Array(32).fill(7)];
+  await walletRepo.saveVtxos(address, [{ ...vtxo('a'.repeat(64), 0), operatorKeyTweaks: tweaks }]);
+  await walletRepo.saveUtxos(address, [{ ...utxo('b'.repeat(64), 0), operatorKeyTweaks: tweaks }]);
+
+  // JSON would turn the bytes into {"0":7,...} objects, which the SDK would take as already-derived tweaks
+  assert.ok(!cache[`${namespace}:wallet:vtxos:${address}`].includes('operatorKeyTweaks'));
+  assert.ok(!cache[`${namespace}:wallet:utxos:${address}`].includes('operatorKeyTweaks'));
+  assert.strictEqual((await walletRepo.getVtxosPage(address, { limit: 10 })).items[0].operatorKeyTweaks, undefined);
+  assert.strictEqual((await walletRepo.getUtxosPage(address, { limit: 10 })).items[0].operatorKeyTweaks, undefined);
+});

@@ -14,7 +14,10 @@ type StoredAsset = { assetId: string; amount: string | number | bigint };
  * 0.5 replaced the `intentTapLeafScript` proof leaf with `proofTapLeafScript` and the
  * `virtualStatus` blob with flat fields. `expiresAt` is a Date in memory, a timestamp here.
  */
-export type StoredVtxo = Omit<ExtendedVirtualCoin, 'createdAt' | 'expiresAt' | 'tapTree' | 'forfeitTapLeafScript' | 'proofTapLeafScript' | 'intentTapLeafScript' | 'extraWitness' | 'assets'> & {
+export type StoredVtxo = Omit<
+  ExtendedVirtualCoin,
+  'createdAt' | 'expiresAt' | 'tapTree' | 'forfeitTapLeafScript' | 'proofTapLeafScript' | 'intentTapLeafScript' | 'extraWitness' | 'assets' | 'operatorKeyTweaks'
+> & {
   createdAt: string | number;
   expiresAt?: string | number;
   tapTree: string;
@@ -24,7 +27,7 @@ export type StoredVtxo = Omit<ExtendedVirtualCoin, 'createdAt' | 'expiresAt' | '
   assets?: StoredAsset[];
 };
 
-export type StoredUtxo = Omit<ExtendedCoin, 'tapTree' | 'forfeitTapLeafScript' | 'proofTapLeafScript' | 'intentTapLeafScript' | 'extraWitness'> & {
+export type StoredUtxo = Omit<ExtendedCoin, 'tapTree' | 'forfeitTapLeafScript' | 'proofTapLeafScript' | 'intentTapLeafScript' | 'extraWitness' | 'operatorKeyTweaks'> & {
   tapTree: string;
   forfeitTapLeafScript: StoredTapLeaf;
   proofTapLeafScript: StoredTapLeaf;
@@ -59,10 +62,22 @@ const deserializeAsset = (a: StoredAsset) => {
   };
 };
 
+/**
+ * The leaf a proof signs for this coin. Read as the SDK reads it: a coin that sets the deprecated
+ * 0.4 key `intentTapLeafScript` signs with it. Every coin sdk 0.5.21 builds has a proof leaf, and
+ * its own codec throws on one that doesn't; do the same rather than store a guess.
+ */
+const proofLeafOf = (coin: ExtendedCoin): TapLeafTuple => {
+  const proof = coin.intentTapLeafScript ?? coin.proofTapLeafScript;
+  if (!proof) throw new Error(`Coin ${coin.txid}:${coin.vout} has no proof leaf; refusing to store it`);
+  return proof;
+};
+
+// operatorKeyTweaks is not persisted, as in the SDK's own codec: it is a runtime annotation the SDK
+// re-derives from the coin's contract before signing (withOperatorKeyTweaks), and only for coins that lack it.
 export const serializeVtxo = (v: ExtendedVirtualCoin): StoredVtxo => {
-  const { createdAt, expiresAt, tapTree, forfeitTapLeafScript, proofTapLeafScript, intentTapLeafScript, extraWitness, assets, ...rest } = v;
-  // 0.4 called the proof leaf intentTapLeafScript; 0.5 renamed it proofTapLeafScript.
-  const proof = proofTapLeafScript ?? intentTapLeafScript ?? forfeitTapLeafScript;
+  const { createdAt, expiresAt, tapTree, forfeitTapLeafScript, proofTapLeafScript: _proof, intentTapLeafScript: _intent, extraWitness, assets, operatorKeyTweaks: _tweaks, ...rest } = v;
+  const proof = proofLeafOf(v);
   return {
     ...rest,
     createdAt: createdAt.getTime(),
@@ -76,8 +91,8 @@ export const serializeVtxo = (v: ExtendedVirtualCoin): StoredVtxo => {
 };
 
 export const serializeUtxo = (u: ExtendedCoin): StoredUtxo => {
-  const { tapTree, forfeitTapLeafScript, proofTapLeafScript, intentTapLeafScript, extraWitness, ...rest } = u;
-  const proof = proofTapLeafScript ?? intentTapLeafScript ?? forfeitTapLeafScript;
+  const { tapTree, forfeitTapLeafScript, proofTapLeafScript: _proof, intentTapLeafScript: _intent, extraWitness, operatorKeyTweaks: _tweaks, ...rest } = u;
+  const proof = proofLeafOf(u);
   return {
     ...rest,
     tapTree: hex.encode(tapTree),
