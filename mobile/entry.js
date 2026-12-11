@@ -2,9 +2,6 @@
 // This replaces expo-router/entry to include necessary polyfills
 
 import 'react-native-get-random-values';
-// SDK 0.5 signs through @noble/secp256k1's async hashes, which need crypto.subtle.
-// Must be installed before any module that imports @arkade-os/sdk is evaluated.
-import './src/modules/crypto-subtle-polyfill';
 import { LogBox } from 'react-native';
 
 // A failed Lightning history fetch must not cover the receive sheet during dev/Maestro.
